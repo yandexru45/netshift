@@ -326,7 +326,11 @@ extract_ip_cidr_from_json_ruleset_to_file() {
     local output_file="$2"
 
     log "Extracting ip_cidr entries from $json_file to $output_file" "debug"
-    jq -r '.rules[]? | .ip_cidr? |
+    if ! jq -r '.rules[]? | .ip_cidr? |
         if type == "array" then .[] elif type == "string" then . else empty end' \
-        "$json_file" > "$output_file"
+        "$json_file" > "$output_file"; then
+        log "Failed to extract ip_cidr entries from $json_file" "error"
+        rm -f "$output_file"
+        return 1
+    fi
 }

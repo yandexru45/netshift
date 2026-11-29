@@ -3295,11 +3295,15 @@ sv_url_accept sv-v6-cidr "2001:db8::/32"
 sv_url_accept sv-v6-address "2001:db8::1"
 sv_url_accept sv-v6-loopback "::1"
 sv_url_accept sv-v6-default "::/0"
+sv_url_accept sv-v6-ipv4-mapped "::ffff:1.2.3.4"
+sv_url_accept sv-v6-uppercase "2001:DB8:ABCD::1"
 sv_url_reject sv-v6-prefix-too-long "2001:db8::/129"
 sv_url_reject sv-v6-prefix-leading-zero "2001:db8::/064"
 sv_url_reject sv-v6-double-compression "1::2::3/64"
 sv_url_reject sv-v6-three-colons ":::/64"
 sv_url_reject sv-v6-bad-hex "2001:db8::zzzz"
+sv_url_reject sv-v6-zone-index-address "fe80::1%eth0"
+sv_url_reject sv-v6-zone-index-prefix "fe80::/10%eth0"
 sv_url_reject sv-v4-is-not-v6 "10.0.0.0/8"
 
 # ── parser: on, off and invalid entries ─────────────────────────────────────
@@ -22572,8 +22576,22 @@ SV_V4_FAIL_SERVICES="twitter"
 import_community_subnet_lists svc
 cv_ok cv-v4-failure-v6-off 1 $?
 SV_IPV6=1
+
+# Establish a complete IPv6 ruleset first. A later IPv4 failure must not replace
+# it with a partial set assembled from the successful callback that follows.
+SV_V4_FAIL_SERVICES=""
+: > "$WORK/populated"
+import_community_subnet_lists svc
+cv_ok cv-v4-baseline-v6-on 0 $?
+cv_ok cv-v4-baseline-v6-rule-kept 1 "$(grep -Fc '2001:db8:1::/48' "$(cv_ruleset)" || true)"
+
+SV_V4_FAIL_SERVICES="twitter"
+: > "$WORK/log"
 import_community_subnet_lists svc
 cv_ok cv-v4-failure-v6-on 1 $?
+cv_ok cv-v4-failure-v6-ruleset-kept 1 "$(grep -Fc '2001:db8:1::/48' "$(cv_ruleset)" || true)"
+cv_ok cv-v4-failure-v6-keep-warning 1 "$(grep -Fc "Some IPv4 community lists could not be downloaded; leaving the current IPv6 rule set unchanged" "$WORK/log" || true)"
+
 SV_V4_FAIL_SERVICES=""
 
 # A failed section must not poison a later successful import.
@@ -23971,33 +23989,78 @@ test_list_update_checks() {
     local out
     out="$(
         eval "$(awk '/^list_update\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+        eval "$(awk '/^section_is_disabled\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+        eval "$(awk '/^_active_section_dispatch\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+        eval "$(awk '/^foreach_active_section\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$bin")"
         echolog() { :; }
         sleep() { :; }
         get_service_proxy_address() { :; }
         ensure_nft_ready_for_list_update() { return 0; }
-        foreach_active_section() { return 0; }
-        NS_OK_AT=1; CURL_OK_AT=1; NS_N=0; CURL_N=0; IMPORT_RC=0
+
+        # This mirrors UCI's config_foreach contract: callbacks are invoked
+        # in config order and the return status is the last callback's status.
+        # The real foreach_active_section above must therefore not be allowed
+        # to hide a first-section failure behind a successful last section.
+        config_foreach() {
+            local _callback="$1" _type="$2" _section _rc=0
+            for _section in first last; do
+                "$_callback" "$_section" "$_type"
+                _rc=$?
+            done
+            return "$_rc"
+        }
+        section_is_disabled() { return 1; }
+        import_community_subnet_lists() {
+            printf 'community:%s\n' "$1" >> "$LU_VISITS"
+            if [ "$1" = first ] && [ "$LU_FIRST_FAIL" = 1 ]; then
+                COMMUNITY_IMPORT_FAILED=1
+                return 1
+            fi
+            return 0
+        }
+        import_domains_from_remote_domain_lists() {
+            printf 'domains:%s\n' "$1" >> "$LU_VISITS"
+            return 0
+        }
+        import_subnets_from_remote_subnet_lists() {
+            printf 'subnets:%s\n' "$1" >> "$LU_VISITS"
+            return 0
+        }
+
+        NS_OK_AT=1; CURL_OK_AT=1; NS_N=0; CURL_N=0; COMMUNITY_IMPORT_FAILED=0
+        LU_FIRST_FAIL=0; LU_VISITS="/tmp/netshift-listupdate-visits-$$"; : > "$LU_VISITS"
         nslookup() { NS_N=$((NS_N + 1)); [ "$NS_N" -ge "$NS_OK_AT" ]; }
         curl() { CURL_N=$((CURL_N + 1)); [ "$CURL_N" -ge "$CURL_OK_AT" ]; }
-        foreach_active_section() { return "$IMPORT_RC"; }
-        run() { set +e; NS_N=0; CURL_N=0; list_update > /dev/null 2>&1; echo $?; }
+        probe_first_last() { [ "$1" = last ]; }
+        probe_rc=0
+        foreach_active_section probe_first_last section || probe_rc=$?
+        echo "foreach-first-failure-last-success=$probe_rc"
+        run() {
+            set +e
+            NS_N=0; CURL_N=0; COMMUNITY_IMPORT_FAILED=0; : > "$LU_VISITS"
+            list_update > /dev/null 2>&1
+            rc=$?
+            echo "rc=$rc visits=$(tr '\n' ',' < "$LU_VISITS")"
+        }
         echo "first-attempt=$(run)"
         NS_OK_AT=10; echo "dns-on-last-attempt=$(run)"
         NS_OK_AT=1; CURL_OK_AT=10; echo "github-on-last-attempt=$(run)"
         NS_OK_AT=11; CURL_OK_AT=1; echo "dns-never=$(run)"
         NS_OK_AT=1; CURL_OK_AT=11; echo "github-never=$(run)"
-        NS_OK_AT=1; CURL_OK_AT=1; IMPORT_RC=1; echo "import-failure=$(run)"
+        NS_OK_AT=1; CURL_OK_AT=1; LU_FIRST_FAIL=1; echo "first-section-failure-last-success=$(run)"
+        rm -f "$LU_VISITS"
     )"
 
     _lu() {
         if printf '%s\n' "$out" | grep -qxF -- "$2"; then pass "$1"; else fail "$1" "wanted [$2] in: $(printf '%s' "$out" | tr '\n' '~')"; fi
     }
-    _lu "both checks pass at once: the lists are updated" "first-attempt=0"
-    _lu "DNS answers on the last attempt: the check has passed" "dns-on-last-attempt=0"
-    _lu "GitHub answers on the last attempt: the check has passed" "github-on-last-attempt=0"
-    _lu "DNS never answers: the update fails" "dns-never=1"
-    _lu "GitHub never answers: the update fails" "github-never=1"
-    _lu "a community list failure fails the update" "import-failure=1"
+    _lu "config_foreach returns the last section's status" "foreach-first-failure-last-success=0"
+    _lu "both checks pass at once: the lists are updated" "first-attempt=rc=0 visits=community:first,community:last,domains:first,domains:last,subnets:first,subnets:last,"
+    _lu "DNS answers on the last attempt: the check has passed" "dns-on-last-attempt=rc=0 visits=community:first,community:last,domains:first,domains:last,subnets:first,subnets:last,"
+    _lu "GitHub answers on the last attempt: the check has passed" "github-on-last-attempt=rc=0 visits=community:first,community:last,domains:first,domains:last,subnets:first,subnets:last,"
+    _lu "DNS never answers: the update fails" "dns-never=rc=1 visits="
+    _lu "GitHub never answers: the update fails" "github-never=rc=1 visits="
+    _lu "a first-section community failure is not hidden by the successful last section" "first-section-failure-last-success=rc=1 visits=community:first,community:last,domains:first,domains:last,subnets:first,subnets:last,"
 }
 
 test_daemon_and_route_table() {
@@ -24154,6 +24217,7 @@ config section 'main'
 	option proxy_string 'vless://2f35965a-9a9b-45fd-ba32-987296dfb6be@a.example.com:443?security=tls&type=tcp&sni=a.example.com#A'
 	option user_domain_list_type 'dynamic'
 	list user_domains 'example.org'
+	list community_lists 'twitter'
 	option ipv6_dns_policy 'real'
 
 config section 'tuic'
@@ -24203,6 +24267,28 @@ UCI
         config_load netshift
         ( sing_box_init_config ) > /dev/null 2>&1
         echo "built=$([ -s "$work/config.json" ] && echo yes || echo no)"
+        if jq -e --arg tag "main-community-ipv6-subnets-ruleset" \
+            'any(.route.rules[]?; ((.rule_set // []) | if type == "array" then . else [.] end | index($tag) != null))' \
+            "$work/config.json" > /dev/null 2>&1; then
+            echo 'community-ipv6-on=yes'
+        else
+            echo 'community-ipv6-on=no'
+        fi
+
+        # Rebuild the same realistic config with IPv6 disabled. Leave the old
+        # source ruleset in place: the gate is about the route reference, not
+        # merely about whether a stale file happens to exist on disk.
+        sed -i "s/option enable_ipv6 '1'/option enable_ipv6 '0'/; s#config.json#config-off.json#" /etc/config/netshift
+        config_load netshift
+        ( sing_box_init_config ) > /dev/null 2>&1
+        echo "built-off=$([ -s "$work/config-off.json" ] && echo yes || echo no)"
+        if jq -e --arg tag "main-community-ipv6-subnets-ruleset" \
+            'any(.route.rules[]?; ((.rule_set // []) | if type == "array" then . else [.] end | index($tag) != null))' \
+            "$work/config-off.json" > /dev/null 2>&1; then
+            echo 'community-ipv6-off=no'
+        else
+            echo 'community-ipv6-off=yes'
+        fi
     )"
     printf '%s\n' "$out" > "$work/out"
 
@@ -24236,6 +24322,9 @@ UCI
         fi
     }
     _e2e "the generator builds the whole configuration" "built=yes"
+    _e2e "IPv6 on: the section route references its community IPv6 ruleset" "community-ipv6-on=yes"
+    _e2e "IPv6 off: the section route does not reference its community IPv6 ruleset" "community-ipv6-off=yes"
+    _e2e "the IPv6-off config is rebuilt" "built-off=yes"
     _e2e "sing-box 1.14 accepts it" "check=ok"
     _e2e "...without a warning (a deprecated field is refused by a later core)" "check-warnings=0"
     _e2e "...and runs it" "running=yes"

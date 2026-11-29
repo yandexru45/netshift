@@ -8,6 +8,8 @@ docs/tasks
 fe-app-netshift/coverage/      # vitest --coverage
 fe-app-netshift/dist/          # на случай tsup dist (бандл идёт в luci-app, но dist может появиться)
 *.log
+*.ipk
+*.apk
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

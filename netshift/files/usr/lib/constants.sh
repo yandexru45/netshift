@@ -157,6 +157,8 @@ NFT_BYPASS_SET_NAME_V6="netshift_bypass_v6"
 NFT_COMMON_SET_NAME_V6="netshift_subnets_v6"
 NFT_DISCORD_SET_NAME="netshift_discord_subnets"
 NFT_DISCORD_SET_NAME_V6="netshift_discord_subnets_v6"
+# Discord RTC UDP ports used by the additional destination-marking rules.
+DISCORD_RTC_UDP_PORTS="19000-20000, 50000-65535"
 NFT_INTERFACE_SET_NAME="interfaces"
 NFT_FAKEIP_MARK="0x00100000"
 NFT_OUTBOUND_MARK="0x00200000"

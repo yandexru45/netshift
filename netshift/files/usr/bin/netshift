@@ -3411,7 +3411,12 @@ list_update() {
     echolog "📥 Downloading and processing lists..."
 
     local update_failed=0
-    foreach_active_section import_community_subnet_lists "section" || update_failed=1
+    # config_foreach/config_list_foreach return the status of only the last
+    # callback on some OpenWrt releases. Keep the Community result explicitly
+    # so a failed section cannot be hidden by a later successful section.
+    COMMUNITY_IMPORT_FAILED=0
+    foreach_active_section import_community_subnet_lists "section"
+    [ "$COMMUNITY_IMPORT_FAILED" -eq 0 ] || update_failed=1
     foreach_active_section import_domains_from_remote_domain_lists "section" || update_failed=1
     foreach_active_section import_subnets_from_remote_subnet_lists "section" || update_failed=1
 
@@ -7144,7 +7149,7 @@ configure_routing_for_section_lists() {
     # Only services that actually have an IPv6 list are considered.
     #
     # On the first start this file is created empty (create_source_rule_set)
-    # and list_update fills it only after sing-box has started. sing-box >= 1.10
+    # and list_update fills it only after sing-box has started. sing-box >= 1.11
     # watches local source rule sets and reloads them when the file is replaced,
     # so the empty first read is expected and needs no restart or SIGHUP.
     if [ -n "$community_lists" ] && [ "$section_connection_type" != "dns" ] &&
@@ -7655,7 +7660,9 @@ import_community_subnet_lists() {
         # and written to the section's rule set once, so a service removed from
         # the section does not survive in the file until the next restart.
         COMMUNITY_IPV6_WORK_DIR=""
+        COMMUNITY_IPV4_IMPORT_FAILED=0
         COMMUNITY_IPV6_IMPORT_FAILED=0
+        COMMUNITY_IPV4_BLOCKED_IPV6=0
         if subnets_allow_ipv6; then
             COMMUNITY_IPV6_WORK_DIR="$(mktemp -d)" || COMMUNITY_IPV6_WORK_DIR=""
             if [ -n "$COMMUNITY_IPV6_WORK_DIR" ]; then
@@ -7666,18 +7673,28 @@ import_community_subnet_lists() {
             fi
         fi
 
-        config_list_foreach "$section" "community_lists" import_community_service_subnet_list_handler "$section" || community_import_failed=1
+        # Do not use config_list_foreach's return value: a later successful
+        # callback can hide an earlier failed Community download.
+        config_list_foreach "$section" "community_lists" import_community_service_subnet_list_handler "$section"
+        if [ "$COMMUNITY_IPV4_IMPORT_FAILED" -eq 1 ]; then
+            community_import_failed=1
+        fi
 
         if [ -n "$COMMUNITY_IPV6_WORK_DIR" ]; then
-            if [ "$COMMUNITY_IPV6_IMPORT_FAILED" -eq 1 ]; then
-                log "Some IPv6 community lists could not be downloaded; keeping the current IPv6 rule set for '$section' section" "warn"
+            if [ "$COMMUNITY_IPV4_BLOCKED_IPV6" -eq 1 ]; then
+                log "Some IPv4 community lists could not be downloaded; leaving the current IPv6 rule set unchanged for '$section' section" "warn"
+            elif [ "$COMMUNITY_IPV6_IMPORT_FAILED" -eq 1 ]; then
+                log "Some IPv6 community lists could not be downloaded; leaving the current IPv6 rule set unchanged for '$section' section" "warn"
             else
                 write_community_ipv6_ruleset "$section" "$COMMUNITY_IPV6_WORK_DIR" || community_import_failed=1
             fi
             rm -rf "$COMMUNITY_IPV6_WORK_DIR"
             COMMUNITY_IPV6_WORK_DIR=""
         fi
-        [ "$community_import_failed" -eq 0 ] || return 1
+        if [ "$community_import_failed" -ne 0 ]; then
+            COMMUNITY_IMPORT_FAILED=1
+            return 1
+        fi
     fi
 }
 
@@ -7724,9 +7741,9 @@ import_community_service_subnet_list_handler() {
             nft_create_ipv4_set "$NFT_TABLE_NAME" "$NFT_DISCORD_SET_NAME"
         fi
         if [ "$is_discord" -eq 1 ] && ! nft list chain inet "$NFT_TABLE_NAME" mangle 2> /dev/null | \
-            grep -Fq "@$NFT_DISCORD_SET_NAME udp dport { 19000-20000, 50000-65535 }"; then
+            grep -Fq "@$NFT_DISCORD_SET_NAME udp dport { $DISCORD_RTC_UDP_PORTS }"; then
             nft add rule inet "$NFT_TABLE_NAME" mangle iifname "@$NFT_INTERFACE_SET_NAME" ip daddr \
-                "@$NFT_DISCORD_SET_NAME" udp dport '{ 19000-20000, 50000-65535 }' meta mark set "$NFT_FAKEIP_MARK" counter
+                "@$NFT_DISCORD_SET_NAME" udp dport "{ $DISCORD_RTC_UDP_PORTS }" meta mark set "$NFT_FAKEIP_MARK" counter
         fi
         ;;
     *) return 0 ;;
@@ -7751,7 +7768,15 @@ import_community_service_subnet_list_handler() {
         else
             log "Download $service list failed" "error"
             rm -f "$tmpfile"
-            community_import_failed=1
+            # Keep the error explicit: config_list_foreach may report only the
+            # last callback's status, while the section importer must remember
+            # every failed IPv4 Community download and must not build a partial
+            # IPv6 ruleset from the remaining services.
+            COMMUNITY_IPV4_IMPORT_FAILED=1
+            if [ -n "$url_v6" ] && subnets_allow_ipv6; then
+                COMMUNITY_IPV6_IMPORT_FAILED=1
+                COMMUNITY_IPV4_BLOCKED_IPV6=1
+            fi
             return 1
         fi
     fi
@@ -7794,7 +7819,7 @@ import_community_service_ipv6_subnet_list() {
             # shellcheck disable=SC2086
             printf '%s\n' $TELEGRAM_FALLBACK_SUBNETS_V6 > "$tmpfile"
         else
-            log "Download $service IPv6 list failed; keeping the current IPv6 rule set" "warn"
+            log "Download $service IPv6 list failed; leaving the current IPv6 rule set unchanged" "warn"
             rm -f "$tmpfile"
             return 1
         fi
@@ -7808,9 +7833,9 @@ import_community_service_ipv6_subnet_list() {
             nft_create_ipv6_set "$NFT_TABLE_NAME" "$NFT_DISCORD_SET_NAME_V6"
         fi
         if ! nft list chain inet "$NFT_TABLE_NAME" mangle 2> /dev/null | \
-            grep -Fq "@$NFT_DISCORD_SET_NAME_V6 udp dport { 19000-20000, 50000-65535 }"; then
+            grep -Fq "@$NFT_DISCORD_SET_NAME_V6 udp dport { $DISCORD_RTC_UDP_PORTS }"; then
             nft add rule inet "$NFT_TABLE_NAME" mangle iifname "@$NFT_INTERFACE_SET_NAME" ip6 daddr \
-                "@$NFT_DISCORD_SET_NAME_V6" udp dport '{ 19000-20000, 50000-65535 }' meta mark set "$NFT_FAKEIP_MARK" counter
+                "@$NFT_DISCORD_SET_NAME_V6" udp dport "{ $DISCORD_RTC_UDP_PORTS }" meta mark set "$NFT_FAKEIP_MARK" counter
         fi
         nft_add_set_elements_from_file_chunked_v6 "$tmpfile" "$NFT_TABLE_NAME" "$NFT_DISCORD_SET_NAME_V6"
     fi
@@ -7851,7 +7876,7 @@ write_community_ipv6_ruleset() {
 
     ruleset_tag="$(get_ruleset_tag "$section" "community-ipv6" "subnets")"
     ruleset_filepath="$TMP_RULESET_FOLDER/$ruleset_tag.json"
-    tmpfile="$(mktemp "$TMP_RULESET_FOLDER/.community-ipv6.XXXXXX")" || return 1
+    tmpfile="$(mktemp "$TMP_RULESET_FOLDER/community-ipv6.XXXXXX")" || return 1
 
     if ! jq -n --rawfile plain "$plain_file" '
         def entries: split("\n") | map(select(length > 0)) | unique;
@@ -7989,7 +8014,10 @@ import_subnets_from_remote_json_file() {
         return 1
     fi
 
-    extract_ip_cidr_from_json_ruleset_to_file "$json_tmpfile" "$subnets_tmpfile"
+    if ! extract_ip_cidr_from_json_ruleset_to_file "$json_tmpfile" "$subnets_tmpfile"; then
+        rm -f "$json_tmpfile" "$subnets_tmpfile"
+        return 1
+    fi
     populate_netshift_subnets_from_file "$subnets_tmpfile"
     rm -f "$json_tmpfile" "$subnets_tmpfile"
 }
@@ -8018,7 +8046,10 @@ import_subnets_from_remote_srs_file() {
         return 1
     fi
 
-    extract_ip_cidr_from_json_ruleset_to_file "$json_tmpfile" "$subnets_tmpfile"
+    if ! extract_ip_cidr_from_json_ruleset_to_file "$json_tmpfile" "$subnets_tmpfile"; then
+        rm -f "$binary_tmpfile" "$json_tmpfile" "$subnets_tmpfile"
+        return 1
+    fi
     populate_netshift_subnets_from_file "$subnets_tmpfile"
     rm -f "$binary_tmpfile" "$json_tmpfile" "$subnets_tmpfile"
 }
