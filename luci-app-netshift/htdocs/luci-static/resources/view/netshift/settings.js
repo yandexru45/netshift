@@ -1,5 +1,6 @@
 "use strict";
 "require form";
+"require fs";
 "require uci";
 "require ui";
 "require baseclass";
@@ -1424,6 +1425,66 @@ function createSettingsContent(section) {
   );
   o.default = "0";
   o.rmempty = false;
+
+  // Panic mode: the master "everything direct" switch. The UCI flag is managed
+  // by `netshift panic on|off` (which takes a snapshot and runs the full stop
+  // path), so the widget only displays and toggles it via the CLI, never by
+  // writing the option directly.
+  o = section.taboption(
+    "advanced",
+    form.DummyValue,
+    "panic_mode",
+    _("Panic mode (everything direct)"),
+    _(
+      "The master switch: takes NetShift out of the network entirely (traffic goes directly, as if NetShift were not installed) while keeping the configuration. A snapshot is taken on switching on; 'netshift panic off' brings the service back. Survives reboots.",
+    ),
+  );
+  o.textvalue = function (section_id) {
+    return fs
+      .exec("/usr/bin/netshift", ["panic", "status"])
+      .then((res) => {
+        let panic_on = false;
+        try {
+          panic_on = JSON.parse(res.stdout).panic === true;
+        } catch (e) {
+          return E("em", {}, _("unknown"));
+        }
+        const button = E(
+          "button",
+          {
+            class: panic_on
+              ? "btn cbi-button cbi-button-apply"
+              : "btn cbi-button cbi-button-remove",
+            click: ui.createHandlerFn(this, () =>
+              fs
+                .exec("/usr/bin/netshift", ["panic", panic_on ? "off" : "on"])
+                .then(() => location.reload())
+                .catch(() =>
+                  ui.addNotification(
+                    null,
+                    E(
+                      "p",
+                      {},
+                      panic_on
+                        ? _("NetShift could not be brought back")
+                        : _("Panic mode could not be switched on"),
+                    ),
+                  ),
+                ),
+            ),
+          },
+          panic_on ? _("Restore NetShift") : _("Take NetShift out"),
+        );
+        return E("div", {}, [
+          panic_on ? _("ON — NetShift is out of the network") : _("off"),
+          " ",
+          button,
+        ]);
+      })
+      .catch(() => E("em", {}, _("unknown")));
+  };
+  o.write = function () {};
+  o.remove = function () {};
 
   o = section.taboption(
     "advanced",

@@ -112,6 +112,28 @@ export const NetShiftShellMethods = {
       // Replaying the rules runs the core a few times: do not hold other calls.
       { nobatch: true },
     ),
+  checkServer: async (section: string) =>
+    callBaseMethod<NetShift.ServerCheckResult>(
+      NetShift.AvailableMethods.CHECK_SERVER,
+      [section],
+      undefined,
+      { nobatch: true, timeout: 20000 },
+    ),
+  panicStatus: async () =>
+    callBaseMethod<NetShift.PanicStatus>(
+      NetShift.AvailableMethods.PANIC,
+      ['status'],
+      undefined,
+      { nobatch: true },
+    ),
+  panicSet: async (on: boolean) =>
+    callBaseMethod<NetShift.PanicStatus>(
+      NetShift.AvailableMethods.PANIC,
+      [on ? 'on' : 'off'],
+      undefined,
+      // on stops the whole service (and takes a snapshot): slow, not batchable.
+      { nobatch: true, timeout: 30000 },
+    ),
   previewSubscriptionFilter: async (section: string, overrides: string) =>
     callBaseMethod<NetShift.SubscriptionFilterPreview>(
       NetShift.AvailableMethods.PREVIEW_SUBSCRIPTION_FILTER,

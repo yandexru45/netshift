@@ -1170,6 +1170,8 @@ var NetShift;
     AvailableMethods2["CHECK_FAKEIP"] = "check_fakeip";
     AvailableMethods2["CHECK_ENVIRONMENT"] = "check_environment";
     AvailableMethods2["CHECK_ROUTE"] = "check_route";
+    AvailableMethods2["CHECK_SERVER"] = "check_server";
+    AvailableMethods2["PANIC"] = "panic";
     AvailableMethods2["PREVIEW_SUBSCRIPTION_FILTER"] = "preview_subscription_filter";
     AvailableMethods2["SUPPORT_REPORT"] = "support_report";
     AvailableMethods2["GET_UPDATE_NOTICE"] = "get_update_notice";
@@ -1354,6 +1356,25 @@ var NetShiftShellMethods = {
     void 0,
     // Replaying the rules runs the core a few times: do not hold other calls.
     { nobatch: true }
+  ),
+  checkServer: async (section) => callBaseMethod(
+    NetShift.AvailableMethods.CHECK_SERVER,
+    [section],
+    void 0,
+    { nobatch: true, timeout: 2e4 }
+  ),
+  panicStatus: async () => callBaseMethod(
+    NetShift.AvailableMethods.PANIC,
+    ["status"],
+    void 0,
+    { nobatch: true }
+  ),
+  panicSet: async (on) => callBaseMethod(
+    NetShift.AvailableMethods.PANIC,
+    [on ? "on" : "off"],
+    void 0,
+    // on stops the whole service (and takes a snapshot): slow, not batchable.
+    { nobatch: true, timeout: 3e4 }
   ),
   previewSubscriptionFilter: async (section, overrides) => callBaseMethod(
     NetShift.AvailableMethods.PREVIEW_SUBSCRIPTION_FILTER,

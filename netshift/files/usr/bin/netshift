@@ -1171,11 +1171,19 @@ download_subscription_into_cache() {
 
     # Persist the winning User-Agent so the next refresh tries it first.
     if [ -n "$winning_user_agent" ]; then
-        ua_tmpfile="${user_agent_cache_path}.tmp.$$"
-        if printf '%s' "$winning_user_agent" > "$ua_tmpfile" && mv "$ua_tmpfile" "$user_agent_cache_path"; then
-            chmod 600 "$user_agent_cache_path" 2>/dev/null
+        # The cache file lives on flash (/etc), so an unchanged winner must not
+        # rewrite it on every scheduled refresh: the next probe would only pick
+        # the same UA again (the cache is consulted before the candidates).
+        if [ -f "$user_agent_cache_path" ] &&
+            [ "$(cat "$user_agent_cache_path" 2> /dev/null)" = "$winning_user_agent" ]; then
+            log "User-Agent for section '$section' is unchanged in the cache" "debug"
         else
-            rm -f "$ua_tmpfile"
+            ua_tmpfile="${user_agent_cache_path}.tmp.$$"
+            if printf '%s' "$winning_user_agent" > "$ua_tmpfile" && mv "$ua_tmpfile" "$user_agent_cache_path"; then
+                chmod 600 "$user_agent_cache_path" 2>/dev/null
+            else
+                rm -f "$ua_tmpfile"
+            fi
         fi
     fi
 
@@ -1803,6 +1811,16 @@ stop_main() {
 start() {
     local start_rc dont_touch_dhcp
 
+    # Panic mode (the master "everything direct" switch): while it is on the
+    # service does not come up at all. procd runs this once on every boot, so
+    # the switch survives reboots; `netshift panic off` brings the service back.
+    local panic_mode
+    config_get_bool panic_mode "settings" "panic_mode" 0
+    if [ "$panic_mode" -eq 1 ]; then
+        log "Panic mode is on: NetShift stays out of the network. Run 'netshift panic off' to come back." "warn"
+        return 0
+    fi
+
     # until this start has succeeded no configuration is "the one the service runs with"
     echo $$ > /var/run/netshift.starting
     config_applied_hash_clear
@@ -1962,6 +1980,64 @@ start_sing_box_monitor() {
     else
         log "Started sing-box health monitor (pid pending)" "info"
     fi
+}
+
+#######################################
+# Panic mode: the master "everything direct" switch. `on` takes a snapshot of
+# the configuration, runs the full stop path (dnsmasq handed back, nft table and
+# ip rules flushed, guard table removed, monitors stopped) and sets the flag
+# that keeps every future start (boot, procd respawn, reload) out of the
+# network. `off` clears the flag and starts the service again through the init
+# script, so procd tracks it the usual way. procd must see the STOP as its own:
+# a bare `netshift stop` would look like a crash and be respawned, so `on`
+# calls /etc/init.d/netshift stop. The flag lives in UCI, so a reboot keeps it.
+# Arguments: on | off | status (default)
+# Outputs: a JSON object on stdout.
+#######################################
+panic() {
+    local action="${1:-status}"
+    local current
+
+    config_get_bool current "settings" "panic_mode" 0
+
+    case "$action" in
+    on)
+        if [ "$current" -eq 1 ]; then
+            log "Panic mode is already on" "info"
+            jq -n -c '{panic: true, changed: false}'
+            return 0
+        fi
+        # The way back: a snapshot taken now restores the whole configuration.
+        snapshot_save panic > /dev/null 2>&1 ||
+            log "Could not save a panic snapshot; the panic switch still works, but 'netshift panic off' will start with the configuration that is on disk then" "warn"
+        # The init script does the procd-visible stop (no respawn follows).
+        /etc/init.d/netshift stop > /dev/null 2>&1
+        uci_set "netshift" "settings" "panic_mode" 1
+        uci commit "netshift" && config_load "$NETSHIFT_CONFIG"
+        log "Panic mode ON: NetShift is out of the network, traffic goes directly. 'netshift panic off' brings it back." "warn"
+        jq -n -c '{panic: true, changed: true}'
+        ;;
+    off)
+        if [ "$current" -eq 0 ]; then
+            log "Panic mode is already off" "info"
+            jq -n -c '{panic: false, changed: false}'
+            return 0
+        fi
+        uci_set "netshift" "settings" "panic_mode" 0
+        uci commit "netshift" && config_load "$NETSHIFT_CONFIG"
+        log "Panic mode OFF: starting the service again" "info"
+        /etc/init.d/netshift start > /dev/null 2>&1
+        jq -n -c '{panic: false, changed: true}'
+        ;;
+    status)
+        jq -n -c --argjson panic "$([ "$current" -eq 1 ] && echo true || echo false)" \
+            '{panic: $panic}'
+        ;;
+    *)
+        echo '{"error":"use on, off or status"}'
+        return 1
+        ;;
+    esac
 }
 
 stop() {
@@ -5407,10 +5483,79 @@ set_section_reality_mlkem() {
     fi
 }
 
+# Per-section ClientHello cures (the "server does not connect because the
+# provider drops or freezes its TLS greeting" treatments). The options are
+# written into the tls object of every TCP-TLS outbound the section builds:
+#   cure_fragment        '1' - split the ClientHello into TCP segments
+#   cure_record_fragment '1' - rewrite it into TLS records of 11-23 bytes
+#   cure_no_mlkem        '1' - offer X25519 without the X25519MLKEM768 key share
+#   cure_spoof_sni       SNI  - inject a forged ClientHello with a whitelisted SNI
+# Fragment and record_fragment are known to every supported core (1.12+);
+# curve_preferences needs 1.13.0+, spoof needs 1.14.0+ and root (sing-box runs
+# as root from the init script). The facade re-checks the core per core-variant
+# so a mixed setup (stock + extended side by side) never fails `sing-box check`;
+# the warnings here are informational. Publishes the NETSHIFT_TLS_CURE_* globals
+# for the facade, which builds this section's outbounds right after.
+set_section_tls_cure() {
+    local section="$1"
+    local connection_type proxy_config_type value
+    local version
+
+    NETSHIFT_TLS_CURE_FRAGMENT=0
+    NETSHIFT_TLS_CURE_RECORD_FRAGMENT=0
+    NETSHIFT_TLS_CURE_NO_MLKEM=0
+    NETSHIFT_TLS_CURE_SPOOF=""
+
+    # Only sections whose outbounds are built from links or a subscription take
+    # part: a VPN/exclusion section has no outbound of ours to cure, and the
+    # user's own outbound JSON is never touched (same guard as reality_mlkem).
+    config_get connection_type "$section" "connection_type"
+    config_get proxy_config_type "$section" "proxy_config_type"
+    if [ "$connection_type" != "proxy" ] || [ "$proxy_config_type" = "outbound" ]; then
+        return 0
+    fi
+
+    # One `sing-box version` for the whole section; get_sing_box_version keeps
+    # it in NETSHIFT_SING_BOX_VERSION for the facade calls that follow.
+    version="$(get_sing_box_version)"
+
+    config_get_bool value "$section" "cure_fragment" 0
+    if [ "$value" -eq 1 ]; then
+        NETSHIFT_TLS_CURE_FRAGMENT=1
+        if ! is_min_package_version "$version" "$SB_TLS_FRAGMENT_STANDALONE_MIN"; then
+            # The facade writes record_fragment next to fragment on this core
+            # (up to 1.12.x the wrapper needs it); say so once, not per link.
+            log "Section '$section': the fragment cure on sing-box $(printf '%s' "$version" | cut -d- -f1) also rewrites the greeting into records (this core applies the split only together with record_fragment)" "info"
+        fi
+    fi
+
+    config_get_bool value "$section" "cure_record_fragment" 0
+    [ "$value" -eq 1 ] && NETSHIFT_TLS_CURE_RECORD_FRAGMENT=1
+
+    config_get_bool value "$section" "cure_no_mlkem" 0
+    if [ "$value" -eq 1 ]; then
+        if is_min_package_version "$version" "$SB_TLS_CURVE_PREFS_MIN"; then
+            NETSHIFT_TLS_CURE_NO_MLKEM=1
+        else
+            log "Section '$section': cure_no_mlkem needs sing-box $SB_TLS_CURVE_PREFS_MIN or newer (curve_preferences); ignoring it" "warn"
+        fi
+    fi
+
+    config_get value "$section" "cure_spoof_sni"
+    if [ -n "$value" ]; then
+        if is_min_package_version "$version" "$SB_TLS_SPOOF_MIN"; then
+            NETSHIFT_TLS_CURE_SPOOF="$value"
+        else
+            log "Section '$section': cure_spoof_sni needs sing-box $SB_TLS_SPOOF_MIN or newer (spoof); ignoring it" "warn"
+        fi
+    fi
+}
+
 configure_outbound_handler() {
     local section="$1"
 
     set_section_reality_mlkem "$section"
+    set_section_tls_cure "$section"
 
     local connection_type
     config_get connection_type "$section" "connection_type"
@@ -9500,6 +9645,152 @@ check_fakeip() {
 }
 
 #######################################
+# Verdict of one proxy section's server: is the provider dropping its traffic
+# before TLS even starts, or does the section work. Run against the RUNNING
+# sing-box (Clash API for the latency, the generated config for the server
+# address) and one TCP connect probe (curl telnet). Verdicts:
+#   works      the server answered the latency probe (delay > 0)
+#   dpi_block  TCP connects but the section's traffic does not get through:
+#              the classic dropped/frozen TLS greeting - suggest a ClientHello
+#              cure (cure_fragment / cure_record_fragment / cure_spoof_sni)
+#   no_answer  the TCP connect itself fails: the server is down or unreachable
+# QUIC-based sections (hysteria2, tuic) have no TCP handshake, so only the
+# latency probe speaks there.
+# Arguments: section (UCI name)
+# Outputs: a JSON object on stdout; exit 1 when the section cannot be probed.
+#######################################
+check_server() {
+    local section="$1"
+    local connection_type proxy_config_type config_path
+
+    if [ -z "$section" ] || ! uci -q get "netshift.$section" > /dev/null 2>&1; then
+        jq -n -c --arg section "$section" '{error: "unknown section", section: $section}'
+        return 1
+    fi
+    config_get connection_type "$section" "connection_type"
+    config_get proxy_config_type "$section" "proxy_config_type"
+    if [ "$connection_type" != "proxy" ]; then
+        jq -n -c --arg section "$section" --arg type "$connection_type" \
+            '{error: "not a proxy section", section: $section, connection_type: $type}'
+        return 1
+    fi
+
+    local tag
+    tag="$(get_outbound_tag_by_section "$section")"
+
+    # The generated config: the address the section actually dials. The group
+    # tags (selector/urltest/subscription) have no server of their own.
+    config_get config_path "settings" "config_path"
+    if [ -z "$config_path" ] || [ ! -f "$config_path" ]; then
+        jq -n -c --arg section "$section" '{error: "no generated config", section: $section}'
+        return 1
+    fi
+
+    local host port
+    host="$(jq -r --arg tag "$tag" '.outbounds[]? | select(.tag == $tag) | .server // empty' "$config_path" 2> /dev/null)"
+    port="$(jq -r --arg tag "$tag" '.outbounds[]? | select(.tag == $tag) | .server_port // empty' "$config_path" 2> /dev/null)"
+    if [ -z "$host" ]; then
+        # A group: ask the running core which member is selected and probe that.
+        local selected
+        selected="$(clash_api_group_now "$tag")"
+        if [ -n "$selected" ]; then
+            host="$(jq -r --arg tag "$selected" '.outbounds[]? | select(.tag == $tag) | .server // empty' "$config_path" 2> /dev/null)"
+            port="$(jq -r --arg tag "$selected" '.outbounds[]? | select(.tag == $tag) | .server_port // empty' "$config_path" 2> /dev/null)"
+            [ -n "$host" ] && tag="$selected"
+        fi
+        if [ -z "$host" ]; then
+            jq -n -c --arg section "$section" '{error: "section has no server outbound", section: $section}'
+            return 1
+        fi
+    fi
+
+    # Latency through the section (the same probe the dashboard runs).
+    local delay_json delay
+    delay_json="$(clash_api get_proxy_latency "$tag" 2> /dev/null)"
+    delay="$(printf '%s' "$delay_json" | jq -r '.delay // 0' 2> /dev/null)"
+
+    # TCP connect: curl telnet with a connect timeout; time_connect > 0 means
+    # the TCP handshake completed even when the whole run later timed out
+    # (a server that accepts TCP and then stays silent is exactly the
+    # frozen-greeting case, so the two must not be confused).
+    local tcp_ok="false" tcp_time=""
+    case "$proxy_config_type" in
+    url | selector | urltest | selector_text | urltest_text | subscription)
+        tcp_time="$(curl -s -o /dev/null --connect-timeout 3 -m 5 -w '%{time_connect}' \
+            "telnet://$host:$port" < /dev/null 2> /dev/null)"
+        case "$tcp_time" in
+        "" | 0 | 0.000000) tcp_ok="false" ;;
+        *) tcp_ok="true" ;;
+        esac
+        ;;
+    esac
+
+    # What the section already has on, so the suggestion does not repeat it.
+    local cure_fragment_on=0 cure_record_on=0 cure_spoof_on=0 cure_no_mlkem_on=0
+    config_get_bool cure_fragment_on "$section" "cure_fragment" 0
+    config_get_bool cure_record_on "$section" "cure_record_fragment" 0
+    config_get cure_spoof_sni "$section" "cure_spoof_sni"
+    [ -n "$cure_spoof_sni" ] && cure_spoof_on=1
+    config_get_bool cure_no_mlkem_on "$section" "cure_no_mlkem" 0
+
+    local verdict suggestion
+    if [ "${delay:-0}" -gt 0 ] 2> /dev/null; then
+        verdict="works"
+        suggestion="none"
+    elif [ "$tcp_ok" = "true" ]; then
+        verdict="dpi_block"
+        if [ "$cure_fragment_on" -eq 1 ] && [ "$cure_record_on" -eq 1 ]; then
+            suggestion="fragment and record_fragment are already on; try cure_spoof_sni (a whitelisted SNI mask) or check the server itself"
+        elif [ "$cure_fragment_on" -eq 1 ]; then
+            suggestion="set cure_record_fragment=1 (rewrite the greeting into small TLS records)"
+        elif [ "$cure_record_on" -eq 1 ]; then
+            suggestion="set cure_fragment=1 (split the greeting into TCP segments)"
+        else
+            suggestion="set cure_fragment=1 or cure_record_fragment=1 (ClientHello cure), or cure_spoof_sni=<whitelisted site>"
+        fi
+    else
+        verdict="no_answer"
+        suggestion="the server does not accept TCP connections: it is down, the port is wrong, or the provider blocks the path to it"
+    fi
+
+    jq -n -c \
+        --arg section "$section" \
+        --arg tag "$tag" \
+        --arg server "$host" \
+        --argjson port "${port:-0}" \
+        --argjson delay "${delay:-0}" \
+        --argjson tcp_ok "$tcp_ok" \
+        --arg verdict "$verdict" \
+        --arg suggestion "$suggestion" \
+        --argjson cure_fragment "$([ "$cure_fragment_on" -eq 1 ] && echo true || echo false)" \
+        --argjson cure_record_fragment "$([ "$cure_record_on" -eq 1 ] && echo true || echo false)" \
+        --argjson cure_no_mlkem "$([ "$cure_no_mlkem_on" -eq 1 ] && echo true || echo false)" \
+        --argjson cure_spoof "$([ "$cure_spoof_on" -eq 1 ] && echo true || echo false)" \
+        '{section: $section, outbound: $tag, server: $server, port: $port,
+          delay_ms: $delay, tcp_ok: $tcp_ok, verdict: $verdict, suggestion: $suggestion,
+          cure: {fragment: $cure_fragment, record_fragment: $cure_record_fragment,
+                 no_mlkem: $cure_no_mlkem, spoof: $cure_spoof}}'
+}
+
+# The member a group currently uses (Clash API /proxies/<tag>.now). Empty when
+# the core does not answer or the tag is not a group.
+clash_api_group_now() {
+    local tag="$1"
+    local address secret now
+
+    address="$(get_service_listen_address)"
+    [ -n "$address" ] || address="127.0.0.1"
+    config_get secret "settings" "yacd_secret_key"
+
+    now="$(curl -s --max-time 3 \
+        ${secret:+--header "Authorization: Bearer $secret"} \
+        "http://$address:$SB_CLASH_API_CONTROLLER_PORT/proxies/$(printf '%s' "$tag" | jq -sRr @uri)" 2> /dev/null |
+        jq -r '.now // empty' 2> /dev/null)"
+    [ "$now" != "null" ] && printf '%s' "$now"
+    return 0
+}
+
+#######################################
 # Facts about the router that decide whether the redirect works at all, and are
 # easy to miss: software/hardware flow offloading (established flows skip the
 # netfilter hooks that carry NetShift marks), a clock far from the real time (TLS
@@ -10132,6 +10423,8 @@ Available commands:
     restart                 Restart NetShift service
     wan_up                  Start NetShift when WAN appears, if the monitor is not running
     main                    Run main NetShift process
+    panic [on|off|status]   Master switch: 'on' takes NetShift out of the network
+                            (traffic goes directly), 'off' brings the service back
     list_update             Update domain lists
     subscription_update     Update subscription proxies; with an interval
                             (30m|1h|3h|6h|12h|1d) only the sections using it
@@ -10149,6 +10442,8 @@ Available commands:
     check_environment       Flow offloading, clock and IPv6 facts that affect the redirect
     check_route <host|ip> [source-ip]
                             Show which section, DNS server or block handles a domain or IP
+    check_server <section>  Verdict of a section's server: works / dpi_block (frozen or
+                            dropped TLS greeting - a cure is suggested) / no_answer
     get_wan_addresses       Print the WAN addresses and the EDNS Client Subnet each one gives as JSON
     get_lan_info            Print the LAN subnets and static DHCP leases as JSON
     dhcp_host_set <mac> <ip> [name]
@@ -10221,6 +10516,9 @@ wan_up)
 main)
     main
     ;;
+panic)
+    panic "${2:-status}"
+    ;;
 __monitor)
     # Hidden subcommand (task-035): runs the detached sing-box health monitor.
     # Launched only by start_sing_box_monitor via setsid with the procd lock fd
@@ -10258,8 +10556,11 @@ check_logs)
 check_sing_box_logs)
     check_sing_box_logs
     ;;
-check_fakeip)
+    check_fakeip)
     check_fakeip
+    ;;
+check_server)
+    check_server "${2:-}"
     ;;
 check_environment)
     check_environment

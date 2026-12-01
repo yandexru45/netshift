@@ -60,6 +60,8 @@ export namespace NetShift {
     CHECK_FAKEIP = 'check_fakeip',
     CHECK_ENVIRONMENT = 'check_environment',
     CHECK_ROUTE = 'check_route',
+    CHECK_SERVER = 'check_server',
+    PANIC = 'panic',
     PREVIEW_SUBSCRIPTION_FILTER = 'preview_subscription_filter',
     SUPPORT_REPORT = 'support_report',
     GET_UPDATE_NOTICE = 'get_update_notice',
@@ -317,6 +319,28 @@ export namespace NetShift {
     running: number;
     enabled: number;
     status: string;
+  }
+
+  export interface ServerCheckResult {
+    error?: string;
+    section?: string;
+    outbound?: string;
+    server?: string;
+    port?: number;
+    delay_ms?: number;
+    tcp_ok?: boolean;
+    verdict?: 'works' | 'dpi_block' | 'no_answer';
+    suggestion?: string;
+    cure?: {
+      fragment: boolean;
+      record_fragment: boolean;
+      no_mlkem: boolean;
+      spoof: boolean;
+    };
+  }
+
+  export interface PanicStatus {
+    panic: boolean;
   }
 
   export interface GetSystemInfo {

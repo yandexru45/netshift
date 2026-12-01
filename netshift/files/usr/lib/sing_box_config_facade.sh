@@ -731,6 +731,51 @@ _add_outbound_security() {
             fi
         fi
 
+        # Per-section TLS cures (set_section_tls_cure in bin/netshift): the
+        # ClientHello of this link may need to be split or rewritten so the
+        # provider's DPI lets it through. QUIC-based protocols (hysteria2, tuic)
+        # have no TCP ClientHello on the wire, so the cures do not apply there;
+        # sing-box would accept the fields and silently do nothing. The spoof
+        # mask and the curve list are gated on the core: a core that does not
+        # know the field would fail the whole `sing-box check` for every other
+        # link too, so the cure is simply left out (a warn was logged once per
+        # section by set_section_tls_cure).
+        local cure_fragment="" cure_record_fragment="" cure_curves="" cure_spoof=""
+        case "$scheme" in
+        hysteria2 | hy2 | tuic) ;;
+        # QUIC-based protocols have no TCP ClientHello on the wire, so the
+        # cures do not apply; sing-box would accept the fields and silently do
+        # nothing. Everything else (VLESS/VMess/Trojan/AnyTLS, any transport)
+        # goes over TCP, where the split or the record rewrite is meaningful.
+        *)
+            if [ "${NETSHIFT_TLS_CURE_FRAGMENT:-0}" = "1" ]; then
+                cure_fragment="true"
+                # Up to 1.12.x sing-box installs the fragmenting wrapper only
+                # when record_fragment is set: fragment alone does nothing there.
+                if ! is_min_package_version "$(get_sing_box_version)" "$SB_TLS_FRAGMENT_STANDALONE_MIN"; then
+                    cure_record_fragment="true"
+                fi
+            fi
+            if [ "${NETSHIFT_TLS_CURE_RECORD_FRAGMENT:-0}" = "1" ]; then
+                cure_record_fragment="true"
+            fi
+            # The no-MLKEM cure is the opposite of reality_mlkem: skip it for a
+            # link that sends the key share on purpose.
+            if [ "${NETSHIFT_TLS_CURE_NO_MLKEM:-0}" = "1" ] && [ "$want_mlkem" != 1 ]; then
+                if is_min_package_version "$(get_sing_box_version)" "$SB_TLS_CURVE_PREFS_MIN"; then
+                    cure_curves='["X25519","P256"]'
+                fi
+            fi
+            # The forged-ClientHello mask only makes sense over TCP as well: a
+            # QUIC connection has no TCP handshake to inject into.
+            if [ -n "${NETSHIFT_TLS_CURE_SPOOF:-}" ]; then
+                if is_min_package_version "$(get_sing_box_version)" "$SB_TLS_SPOOF_MIN"; then
+                    cure_spoof="$NETSHIFT_TLS_CURE_SPOOF"
+                fi
+            fi
+            ;;
+        esac
+
         config=$(
             sing_box_cm_set_tls_for_outbound \
                 "$config" \
@@ -742,7 +787,11 @@ _add_outbound_security() {
                 "$public_key" \
                 "$short_id" \
                 "$reality_mlkem" \
-                "$cipher_suites"
+                "$cipher_suites" \
+                "$cure_fragment" \
+                "$cure_record_fragment" \
+                "$cure_curves" \
+                "$cure_spoof"
         )
         ;;
     # No security: the link says so (none), or does not say anything (a vless/vmess/ss
@@ -952,6 +1001,27 @@ _add_vmess_transport_and_security() {
         server_name="$sni"
         [ -n "$server_name" ] || server_name="$server"
         alpn_json=$(comma_string_to_json_array "$alpn")
+        # TLS cures apply to the VMess link the same way they do to VLESS:
+        # VMess rides TCP, so the ClientHello split works. No Reality and no
+        # MLKEM key share on a VMess link, so the no-MLKEM cure has no conflict.
+        local cure_fragment="" cure_record_fragment="" cure_curves="" cure_spoof=""
+        if [ "${NETSHIFT_TLS_CURE_FRAGMENT:-0}" = "1" ]; then
+            cure_fragment="true"
+            if ! is_min_package_version "$(get_sing_box_version)" "$SB_TLS_FRAGMENT_STANDALONE_MIN"; then
+                cure_record_fragment="true"
+            fi
+        fi
+        if [ "${NETSHIFT_TLS_CURE_RECORD_FRAGMENT:-0}" = "1" ]; then
+            cure_record_fragment="true"
+        fi
+        if [ "${NETSHIFT_TLS_CURE_NO_MLKEM:-0}" = "1" ] &&
+            is_min_package_version "$(get_sing_box_version)" "$SB_TLS_CURVE_PREFS_MIN"; then
+            cure_curves='["X25519","P256"]'
+        fi
+        if [ -n "${NETSHIFT_TLS_CURE_SPOOF:-}" ] &&
+            is_min_package_version "$(get_sing_box_version)" "$SB_TLS_SPOOF_MIN"; then
+            cure_spoof="$NETSHIFT_TLS_CURE_SPOOF"
+        fi
         config=$(
             sing_box_cm_set_tls_for_outbound \
                 "$config" \
@@ -961,7 +1031,13 @@ _add_vmess_transport_and_security() {
                 "$([ "$alpn_json" = "[]" ] && echo null || echo "$alpn_json")" \
                 "$fp" \
                 "" \
-                ""
+                "" \
+                "" \
+                null \
+                "$cure_fragment" \
+                "$cure_record_fragment" \
+                "$cure_curves" \
+                "$cure_spoof"
         )
     fi
 
@@ -1085,6 +1161,31 @@ sing_box_cf_prepare_subscription_batch() {
         reality_mlkem_core="true"
     fi
 
+    # Per-section ClientHello cures (set_section_tls_cure in bin/netshift),
+    # applied to every kept TCP-TLS node by the jq patch below. Up to 1.12.x
+    # the fragmenting wrapper is only installed with record_fragment set, so
+    # there a fragment cure writes both fields; from 1.13.0 fragment alone
+    # suffices ($cure_standalone).
+    local cure_fragment="false" cure_record_fragment="false" cure_standalone="false"
+    local cure_curves="false" cure_spoof=""
+    if [ "${NETSHIFT_TLS_CURE_FRAGMENT:-0}" = "1" ]; then
+        cure_fragment="true"
+        if is_min_package_version "$(get_sing_box_version)" "$SB_TLS_FRAGMENT_STANDALONE_MIN"; then
+            cure_standalone="true"
+        fi
+    fi
+    if [ "${NETSHIFT_TLS_CURE_RECORD_FRAGMENT:-0}" = "1" ]; then
+        cure_record_fragment="true"
+    fi
+    if [ "${NETSHIFT_TLS_CURE_NO_MLKEM:-0}" = "1" ] &&
+        is_min_package_version "$(get_sing_box_version)" "$SB_TLS_CURVE_PREFS_MIN"; then
+        cure_curves="true"
+    fi
+    if [ -n "${NETSHIFT_TLS_CURE_SPOOF:-}" ] &&
+        is_min_package_version "$(get_sing_box_version)" "$SB_TLS_SPOOF_MIN"; then
+        cure_spoof="$NETSHIFT_TLS_CURE_SPOOF"
+    fi
+
     # The working config is fed on stdin (POSIX-safe, no process substitution);
     # the subscription JSON is slurped from its file path.
     printf '%s' "$config" | jq -c \
@@ -1093,6 +1194,12 @@ sing_box_cf_prepare_subscription_batch() {
         --argjson extended "$sing_box_extended" \
         --argjson reality_mlkem "$reality_mlkem" \
         --argjson reality_mlkem_core "$reality_mlkem_core" \
+        --argjson cure_fragment "$cure_fragment" \
+        --argjson cure_record_fragment "$cure_record_fragment" \
+        --argjson cure_standalone "$cure_standalone" \
+        --argjson cure_curves "$cure_curves" \
+        --arg cure_spoof "$cure_spoof" \
+        --arg cure_spoof_method "${SB_TLS_SPOOF_METHOD:-wrong-sequence}" \
         --argjson include_keywords "$include_keywords_json" \
         --argjson exclude_keywords "$exclude_keywords_json" \
         --argjson param_filter "$param_filter" '
@@ -1223,6 +1330,32 @@ sing_box_cf_prepare_subscription_batch() {
                                   then .tls.reality.support_x25519mlkem768 = true
                                   else del(.tls.reality.support_x25519mlkem768) end)
                             else del(.tls.reality.support_x25519mlkem768) end)
+                      else . end
+                    # Per-section ClientHello cures. Only TCP-TLS nodes: hysteria
+                    # and tuic speak QUIC, where a TCP split has no target. The
+                    # curve list is written only when the node offers none of its
+                    # own and does not send the MLKEM key share on purpose (the
+                    # section option or a kept link hint).
+                    | if ((.tls | type) == "object")
+                           and ((.tls.enabled // false) == true)
+                           and ((.type // "") as $t
+                                | (($t == "hysteria") or ($t == "hysteria2") or ($t == "hy2") or ($t == "tuic") | not))
+                      then
+                        (if $cure_fragment
+                          then (if $cure_standalone
+                                 then (.tls.fragment = true)
+                                 else (.tls.fragment = true | .tls.record_fragment = true)
+                               end)
+                          else . end)
+                        | (if $cure_record_fragment then (.tls.record_fragment = true) else . end)
+                        | (if $cure_curves
+                              and ((.tls.curve_preferences // []) | length == 0)
+                              and ((.tls.reality.support_x25519mlkem768 // false) == false)
+                            then (.tls.curve_preferences = ["X25519","P256"])
+                            else . end)
+                        | (if ($cure_spoof | length) > 0
+                            then (.tls.spoof = $cure_spoof | .tls.spoof_method = $cure_spoof_method)
+                            else . end)
                       else . end
                 )
               }]
