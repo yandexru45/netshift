@@ -12152,6 +12152,14 @@ test_check_server() {
         clash_api() { echo "{\"delay\":$CS_DELAY}"; }
         clash_api_group_now() { echo "$CS_NOW"; }
         curl() { echo "$CS_TCP_TIME"; return 0; }
+        # The live cure trial runs a one-shot core instance: stubbed here (its
+        # plumbing is behavior-tested end to end on a VM), leaving the verdict
+        # logic under test — which cure the trial reports is the scenario.
+        check_server_cure_trial() {
+            TRIAL_TRIED="${CS_TRIAL_TRIED:-false}"
+            TRIAL_HELPED="${CS_TRIAL_HELPED:-false}"
+            TRIAL_CURE="${CS_TRIAL_CURE:-}"
+        }
 
         printf '%s' "$CFG" > /tmp/netshift-cs-config.json
         CS_DELAY=5000
@@ -12164,6 +12172,14 @@ test_check_server() {
         echo "dpi-block-cures-on:$(check_server main)"
         CS_CURE_FRAGMENT=0
         CS_CURE_RECORD=0
+        CS_TRIAL_TRIED=true
+        CS_TRIAL_HELPED=true
+        CS_TRIAL_CURE=record_fragment
+        echo "trial-helped:$(check_server main)"
+        CS_TRIAL_HELPED=false
+        echo "trial-failed:$(check_server main)"
+        CS_TRIAL_TRIED=false
+        CS_TRIAL_HELPED=false
         CS_TCP_TIME="0"
         CS_PTYPE="hysteria2"
         echo "quic-section:$(check_server main)"
@@ -12181,12 +12197,145 @@ test_check_server() {
         fi
     }
     _cs_check "works: a delay answer is the good verdict" "works:{\"section\":\"main\",\"outbound\":\"main-out\",\"server\":\"5.6.7.8\",\"port\":8443,\"delay_ms\":5000,\"tcp_ok\":false,\"verdict\":\"works\",\"suggestion\":\"none\""
+    _cs_check "works: no cure trial behind a good verdict" "works:{\"section\":\"main\",\"outbound\":\"main-out\",\"server\":\"5.6.7.8\",\"port\":8443,\"delay_ms\":5000,\"tcp_ok\":false,\"verdict\":\"works\",\"suggestion\":\"none\",\"cure\":{\"fragment\":false,\"record_fragment\":false,\"no_mlkem\":false,\"spoof\":false},\"cure_trial\":{\"tried\":false,\"helped\":false,\"cure\":\"\"}}"
     _cs_check "dpi_block: TCP ok without a delay" "\"tcp_ok\":true,\"verdict\":\"dpi_block\",\"suggestion\":\"set cure_fragment=1 or cure_record_fragment=1"
     _cs_check "dpi_block: existing cures change the advice" "\"tcp_ok\":true,\"verdict\":\"dpi_block\",\"suggestion\":\"fragment and record_fragment are already on"
+    _cs_check "a trial that helped names its cure as verified" "trial-helped:{\"section\":\"main\",\"outbound\":\"main-out\",\"server\":\"5.6.7.8\",\"port\":8443,\"delay_ms\":0,\"tcp_ok\":true,\"verdict\":\"dpi_block\",\"suggestion\":\"set cure_record_fragment=1 — verified"
+    _cs_check "a trial that helped reports the cure that worked" "\"cure_trial\":{\"tried\":true,\"helped\":true,\"cure\":\"record_fragment\"}"
+    _cs_check "a trial that did not help is reported as such" "trial-failed:{\"section\":\"main\",\"outbound\":\"main-out\",\"server\":\"5.6.7.8\",\"port\":8443,\"delay_ms\":0,\"tcp_ok\":true,\"verdict\":\"dpi_block\",\"suggestion\":\"the ClientHello cures were tried on a live connection and did not help"
     _cs_check "a QUIC section is not TCP-probed" "\"tcp_ok\":false,\"verdict\":\"no_answer\""
     _cs_check "no_answer: the TCP connect fails" "tcp-fail:{\"section\":\"main\",\"outbound\":\"main-out\",\"server\":\"5.6.7.8\",\"port\":8443,\"delay_ms\":0,\"tcp_ok\":false,\"verdict\":\"no_answer\""
     _cs_check "an unknown section is an error" "unknown-section:{\"error\":\"unknown section\""
     rm -f /tmp/netshift-cs-out-$$
+}
+
+# ─────────────────────────────────────────────────────────────────
+# Test: check_servers — the background "check every section's server" job
+# ─────────────────────────────────────────────────────────────────
+# Runs the real state machine extracted verbatim from the bin (the collect /
+# save / alive / start / report / worker functions) against a stubbed UCI
+# layer and a stubbed check_server, and asserts the job's contract:
+#   - the worker walks the sections one at a time and rewrites the report
+#     after each (a section whose check answers garbage still gets a line);
+#   - a finished report says running:false / done / message "done";
+#   - `report` with no state file answers the "no check has run yet" shape;
+#   - a state that claims running with a dead worker is purged, not polled
+#     forever;
+#   - `start` refuses to double-start (no second worker is spawned) and
+#     answers "no proxy sections" for an empty configuration without
+#     spawning anything.
+test_check_servers() {
+    header "check_servers job (check every section's server)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift"
+    if [ ! -r "$bin" ] || [ ! -r "$lib/helpers.sh" ] || ! command -v jq > /dev/null 2>&1; then
+        skip "check_servers - bin/helpers/jq not found"
+        return
+    fi
+
+    local work="/tmp/netshift-check-servers-$$"
+    local drv="$work/driver.sh"
+    rm -rf "$work"
+    mkdir -p "$work"
+
+    cat > "$drv" << 'DRVEOF'
+#!/bin/sh
+log() { :; }
+
+. "DRV_CONSTANTS"
+. "DRV_HELPERS"
+
+for fn in _check_servers_collect _check_servers_save check_servers_job_alive \
+    check_servers_start check_servers_report check_servers_worker; do
+    eval "$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "DRV_BIN")"
+done
+
+SERVER_CHECK_STATE_FILE="DRV_STATE"
+CASE_SECTIONS=""
+
+config_load() { :; }
+foreach_active_section() {
+    local handler="$1" s
+    for s in $CASE_SECTIONS; do
+        "$handler" "$s"
+    done
+    return 0
+}
+config_get() {
+    case "$3" in
+    connection_type) eval "$1=\"proxy\"" ;;
+    *) eval "$1=\"\${4:-}\"" ;;
+    esac
+    return 0
+}
+# answers per section: one works, one is dpi-blocked, one answers garbage
+check_server() {
+    case "$1" in
+    one) echo '{"section":"one","verdict":"works","delay_ms":50,"suggestion":"none"}' ;;
+    two) echo '{"section":"two","verdict":"dpi_block","tcp_ok":true,"suggestion":"set cure_fragment=1"}' ;;
+    bad) echo 'this is not json' ;;
+    esac
+    return 0
+}
+
+case "${1:-}" in
+worker)
+    printf '%s' '{"running":true,"started_at":1,"updated_at":1,"pid":0,"total":3,"done":0,"results":[],"message":"checking"}' > "$SERVER_CHECK_STATE_FILE"
+    CASE_SECTIONS="one two bad"
+    check_servers_worker
+    echo "state=$(cat "$SERVER_CHECK_STATE_FILE")"
+    ;;
+report-empty)
+    rm -f "$SERVER_CHECK_STATE_FILE"
+    echo "report=$(check_servers_report)"
+    ;;
+report-dead)
+    printf '%s' '{"running":true,"started_at":1,"updated_at":1,"pid":99999999,"total":3,"done":1,"results":[],"message":"checking"}' > "$SERVER_CHECK_STATE_FILE"
+    echo "report=$(check_servers_report)"
+    ;;
+start-running)
+    printf '%s' "{\"running\":true,\"started_at\":1,\"updated_at\":1,\"pid\":$$,\"total\":3,\"done\":1,\"results\":[],\"message\":\"checking\"}" > "$SERVER_CHECK_STATE_FILE"
+    echo "start=$(check_servers_start)"
+    ;;
+start-none)
+    rm -f "$SERVER_CHECK_STATE_FILE"
+    CASE_SECTIONS=""
+    echo "start=$(check_servers_start)"
+    ;;
+esac
+DRVEOF
+    sed -i "s|DRV_CONSTANTS|$lib/constants.sh|g;s|DRV_HELPERS|$lib/helpers.sh|g;s|DRV_BIN|$bin|g;s|DRV_STATE|$work/state.json|g" "$drv"
+
+    local out
+    out="$(
+        sh "$drv" worker
+        sh "$drv" report-empty
+        sh "$drv" report-dead
+        sh "$drv" start-running
+        sh "$drv" start-none
+    )"
+
+    _scs() {
+        if printf '%s\n' "$out" | grep -qF -- "$2"; then
+            pass "$1"
+        else
+            fail "$1" "wanted [$2] in: $(printf '%s\n' "$out" | tr '\n' '|')"
+        fi
+    }
+    _scs "the worker checks every section and finishes" '"running":false'
+    _scs "the worker counts the finished sections" '"done":3'
+    _scs "the worker reports done" '"message":"done"'
+    _scs "a works verdict lands in the report" '"section":"one","verdict":"works","delay_ms":50'
+    _scs "a dpi_block verdict lands in the report" '"section":"two","verdict":"dpi_block","tcp_ok":true'
+    _scs "a section whose check answers garbage still gets a line" '"section":"bad","error":"the check returned no result"'
+    expect_line "$out" "report without a state file is the empty shape" 'report={"running":false,"total":0,"done":0,"results":[],"message":"no check has run yet"}'
+    _scs "a dead worker is purged from a running state" '"running":false'
+    _scs "the purge says why" '"message":"the check did not finish (its worker is gone)"'
+    _scs "start refuses a second job" '"started":false'
+    _scs "the refusal names the running check" '"message":"a check is already running"'
+    expect_line "$out" "start without proxy sections spawns nothing and says so" 'start={"running":false,"started":false,"total":0,"done":0,"results":[],"message":"no proxy sections to check"}'
+    rm -rf "$work"
 }
 
 # ─────────────────────────────────────────────────────────────────
@@ -27890,6 +28039,7 @@ main() {
         configlint)  test_config_lint ;;
         naive)       test_naive ;;
         corecaps)    test_core_caps ;;
+        servercheck) test_check_servers ;;
         ipv6dnspolicy) test_ipv6_dns_policy ;;
         xhttpextra)  test_xhttp_extra ;;
         quicmode)    test_quic_mode ;;

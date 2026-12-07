@@ -61,6 +61,7 @@ export namespace NetShift {
     CHECK_ENVIRONMENT = 'check_environment',
     CHECK_ROUTE = 'check_route',
     CHECK_SERVER = 'check_server',
+    CHECK_SERVERS = 'check_servers',
     PANIC = 'panic',
     PREVIEW_SUBSCRIPTION_FILTER = 'preview_subscription_filter',
     SUPPORT_REPORT = 'support_report',
@@ -337,6 +338,42 @@ export namespace NetShift {
       no_mlkem: boolean;
       spoof: boolean;
     };
+    // The live ClientHello-cure trial (check_server): whether a cure was
+    // tried on a one-shot core instance, whether one really carried a
+    // request, and which one ("record_fragment" / "fragment").
+    cure_trial?: {
+      tried: boolean;
+      helped: boolean;
+      cure?: string;
+    };
+  }
+
+  // One section's line in the "check all servers" report: the check_server
+  // output, or a section the job gave up on (over its time budget).
+  export interface ServersCheckReportEntry {
+    error?: string;
+    section?: string;
+    server?: string;
+    port?: number;
+    delay_ms?: number;
+    tcp_ok?: boolean;
+    verdict?: 'works' | 'dpi_block' | 'no_answer' | 'timeout';
+    suggestion?: string;
+  }
+
+  // The "check all servers" job (netshift check_servers start/report): every
+  // proxy section checked one at a time, the report rewritten after each.
+  export interface ServersCheckReport {
+    running: boolean;
+    // Set by `start`: a run was started (an already-running job answers false).
+    started?: boolean;
+    started_at?: number;
+    updated_at?: number;
+    pid?: number;
+    total: number;
+    done: number;
+    results: ServersCheckReportEntry[];
+    message?: string;
   }
 
   export interface PanicStatus {

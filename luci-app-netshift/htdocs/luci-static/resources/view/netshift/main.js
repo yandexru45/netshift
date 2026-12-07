@@ -1171,6 +1171,7 @@ var NetShift;
     AvailableMethods2["CHECK_ENVIRONMENT"] = "check_environment";
     AvailableMethods2["CHECK_ROUTE"] = "check_route";
     AvailableMethods2["CHECK_SERVER"] = "check_server";
+    AvailableMethods2["CHECK_SERVERS"] = "check_servers";
     AvailableMethods2["PANIC"] = "panic";
     AvailableMethods2["PREVIEW_SUBSCRIPTION_FILTER"] = "preview_subscription_filter";
     AvailableMethods2["SUPPORT_REPORT"] = "support_report";
@@ -1361,7 +1362,25 @@ var NetShiftShellMethods = {
     NetShift.AvailableMethods.CHECK_SERVER,
     [section],
     void 0,
-    { nobatch: true, timeout: 2e4 }
+    // The verdict may run two live cure trials (~12 s each) next to the
+    // latency probe: bounded by the same budget the "check all servers"
+    // job gives one section.
+    { nobatch: true, timeout: 45e3 }
+  ),
+  // The dashboard's "Check all servers": start the background job that checks
+  // every proxy section one at a time (the per-section budget is ~35 s, so the
+  // whole run cannot be one call) and read its live report.
+  checkServersStart: async () => callBaseMethod(
+    NetShift.AvailableMethods.CHECK_SERVERS,
+    ["start"],
+    void 0,
+    { nobatch: true, timeout: 15e3 }
+  ),
+  checkServersReport: async () => callBaseMethod(
+    NetShift.AvailableMethods.CHECK_SERVERS,
+    ["report"],
+    void 0,
+    { nobatch: true, timeout: 15e3 }
   ),
   panicStatus: async () => callBaseMethod(
     NetShift.AvailableMethods.PANIC,
@@ -2738,6 +2757,11 @@ var initialStore = {
     ...loadDashboardViewPrefs(),
     subscriptionInfo: {},
     data: []
+  },
+  serverCheck: {
+    report: null,
+    polling: false,
+    starting: false
   },
   ...initialDiagnosticStore,
   ...initialManagerStore
@@ -4282,6 +4306,93 @@ function renderSectionsToolbar({
   ]);
 }
 
+// src/netshift/tabs/dashboard/partials/renderServerCheck.ts
+function verdictLine(entry) {
+  if (entry.error) {
+    return entry.error;
+  }
+  switch (entry.verdict) {
+    case "works":
+      return _("works (%s ms)").format(entry.delay_ms);
+    case "dpi_block":
+      return _(
+        "blocked by the provider: TCP connects, the traffic does not get through"
+      );
+    case "no_answer":
+      return _("no answer: the server does not accept TCP connections");
+    case "timeout":
+      return _("the check did not finish in time");
+    default:
+      return entry.verdict ?? "";
+  }
+}
+function reportRow(entry, sectionNames) {
+  const name = sectionNames[entry.section ?? ""] || entry.section || "";
+  const rows = [`${name} \u2014 ${verdictLine(entry)}`];
+  if (entry.verdict === "dpi_block" && entry.suggestion) {
+    rows.push(entry.suggestion);
+  }
+  return rows.map(
+    (row, i) => E(
+      "div",
+      {
+        class: i === 0 ? "pdk_dashboard-page__server-check__row" : "pdk_dashboard-page__server-check__hint"
+      },
+      [row]
+    )
+  );
+}
+function renderServerCheck({
+  visible,
+  starting,
+  running,
+  disabled,
+  report,
+  sectionNames,
+  onStart
+}) {
+  if (!visible) {
+    return E("div", {});
+  }
+  const children = [
+    E(
+      "div",
+      { class: "pdk_dashboard-page__sections-toolbar__title" },
+      _("Servers")
+    ),
+    renderButton({
+      text: running ? _("Checking\u2026 %s/%s").format(report?.done ?? 0, report?.total ?? 0) : _("Check all servers"),
+      loading: starting,
+      disabled: disabled || running,
+      onClick: onStart,
+      classNames: ["dashboard-check-all-servers"]
+    })
+  ];
+  if (report) {
+    const done = new Set(report.results.map((entry) => entry.section));
+    const pending = running ? Object.keys(sectionNames).filter((section) => !done.has(section)).map(
+      (section) => E(
+        "div",
+        { class: "pdk_dashboard-page__server-check__row" },
+        `${sectionNames[section]} \u2014 \u23F3`
+      )
+    ) : [];
+    children.push(
+      E(
+        "div",
+        { class: "pdk_dashboard-page__server-check__report" },
+        report.results.length + pending.length > 0 ? [
+          ...report.results.flatMap(
+            (entry) => reportRow(entry, sectionNames)
+          ),
+          ...pending
+        ] : [report.message ?? ""]
+      )
+    );
+  }
+  return E("div", { class: "pdk_dashboard-page__sections-toolbar" }, children);
+}
+
 // src/netshift/tabs/dashboard/partials/renderWidget.ts
 function renderFailedState2() {
   return E(
@@ -4416,6 +4527,9 @@ function render() {
       ),
       // Subscription refresh toolbar (hidden without subscription sections)
       E("div", { id: "dashboard-sections-toolbar" }),
+      // The "check all servers" row and its live report (filled by the
+      // controller)
+      E("div", { id: "dashboard-server-check" }),
       // All outbounds
       E(
         "div",
@@ -4796,6 +4910,132 @@ async function handleRefreshAllSubscriptions() {
     }
   });
 }
+var SERVER_CHECK_POLL_INTERVAL = 3e3;
+function serverCheckSectionNames() {
+  const names = {};
+  for (const group of store.get().sectionsWidget.data) {
+    const uci2 = group.sectionName ?? group.displayName;
+    if (uci2) {
+      names[uci2] = group.displayName || uci2;
+    }
+    if (group.code?.endsWith("-out")) {
+      const byTag = group.code.slice(0, -4);
+      if (!names[byTag]) {
+        names[byTag] = group.displayName || uci2 || byTag;
+      }
+    }
+  }
+  return names;
+}
+function renderServerCheckWidget() {
+  const container = document.getElementById("dashboard-server-check");
+  const sectionsWidget = store.get().sectionsWidget;
+  container?.replaceChildren(
+    renderServerCheck({
+      visible: !sectionsWidget.loading && !sectionsWidget.failed && !sectionsWidget.notConfigured && sectionsWidget.data.length > 0,
+      starting: store.get().serverCheck.starting,
+      running: store.get().serverCheck.report?.running === true && store.get().serverCheck.polling,
+      disabled: store.get().serverCheck.starting,
+      report: store.get().serverCheck.report,
+      sectionNames: serverCheckSectionNames(),
+      onStart: handleStartServerCheck
+    })
+  );
+}
+async function pollServerCheckReport() {
+  if (store.get().serverCheck.polling) {
+    return;
+  }
+  store.set({
+    serverCheck: { ...store.get().serverCheck, polling: true }
+  });
+  try {
+    for (; ; ) {
+      await new Promise(
+        (resolve) => setTimeout(resolve, SERVER_CHECK_POLL_INTERVAL)
+      );
+      let report = null;
+      try {
+        const response = await NetShiftShellMethods.checkServersReport();
+        report = response.success ? response.data : null;
+      } catch (e) {
+        logger.error("[DASHBOARD]", "pollServerCheckReport: failed", e);
+      }
+      if (!report) {
+        break;
+      }
+      store.set({
+        serverCheck: { ...store.get().serverCheck, report }
+      });
+      renderServerCheckWidget();
+      if (!report.running) {
+        return;
+      }
+    }
+  } finally {
+    store.set({
+      serverCheck: { ...store.get().serverCheck, polling: false }
+    });
+    renderServerCheckWidget();
+  }
+}
+async function handleStartServerCheck() {
+  const state = store.get().serverCheck;
+  if (state.starting || state.polling) {
+    return;
+  }
+  store.set({
+    serverCheck: { ...state, starting: true }
+  });
+  renderServerCheckWidget();
+  try {
+    const response = await NetShiftShellMethods.checkServersStart();
+    const report = response.success ? response.data : null;
+    if (report) {
+      store.set({
+        serverCheck: {
+          ...store.get().serverCheck,
+          report,
+          starting: false
+        }
+      });
+      if (report.message) {
+        showToast(_(report.message), "info");
+      }
+      if (report.running) {
+        void pollServerCheckReport();
+      }
+    } else {
+      showToast(_("Failed to start the check"), "error");
+    }
+  } catch (e) {
+    logger.error("[DASHBOARD]", "handleStartServerCheck: failed", e);
+    showToast(_("Failed to start the check"), "error");
+  } finally {
+    store.set({
+      serverCheck: { ...store.get().serverCheck, starting: false }
+    });
+    renderServerCheckWidget();
+  }
+}
+async function loadServerCheckState() {
+  try {
+    const response = await NetShiftShellMethods.checkServersReport();
+    const report = response.success ? response.data : null;
+    if (!report) {
+      return;
+    }
+    store.set({
+      serverCheck: { ...store.get().serverCheck, report }
+    });
+    renderServerCheckWidget();
+    if (report.running) {
+      void pollServerCheckReport();
+    }
+  } catch (e) {
+    logger.error("[DASHBOARD]", "loadServerCheckState: failed", e);
+  }
+}
 async function renderSectionsWidget() {
   logger.debug("[DASHBOARD]", "renderSectionsWidget");
   const sectionsWidget = store.get().sectionsWidget;
@@ -4841,6 +5081,7 @@ async function renderSectionsWidget() {
       onRefreshAll: handleRefreshAllSubscriptions
     })
   );
+  renderServerCheckWidget();
   const renderedWidgets = sectionsWidget.data.map(
     (section) => renderSections({
       loading: sectionsWidget.loading,
@@ -5163,6 +5404,7 @@ async function initController() {
     onPageMount();
     void loadUpdateNotice();
     void loadPinGuardEvents();
+    void loadServerCheckState();
     if (!listenersRegistered) {
       listenersRegistered = true;
       registerLifecycleListeners();
@@ -5477,6 +5719,19 @@ var styles3 = `
 .pdk_dashboard-page__update-notice__hint {
     opacity: 0.75;
     font-size: 0.9em;
+}
+
+.pdk_dashboard-page__server-check__report {
+    flex-basis: 100%;
+    margin-top: 8px;
+    display: grid;
+    grid-row-gap: 4px;
+    font-size: 0.9em;
+}
+
+.pdk_dashboard-page__server-check__hint {
+    opacity: 0.75;
+    font-size: 0.95em;
 }
 
 .pdk_dashboard-page__subscription-info {

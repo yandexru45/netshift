@@ -513,6 +513,14 @@ SNAPSHOT_KEEP=10
 PIN_GUARD_FAILURES=3
 PIN_GUARD_EVENTS_FILE="/tmp/netshift-pin-guard.json"
 PIN_GUARD_EVENTS_KEEP=10
+# Server check (check_server / check_servers): the report of the background
+# "check every section's server" job (check_servers start/report), the budget one
+# section's check may take before it is marked timed out, and the port range the
+# one-shot cure-trial instances listen on.
+SERVER_CHECK_STATE_FILE="/tmp/netshift-server-check.json"
+SERVER_CHECK_SECTION_BUDGET_SECONDS=35
+SERVER_CHECK_TRIAL_PORT_BASE=16480
+SERVER_CHECK_TRIAL_PORT_SPAN=200
 # Failover to direct (failover.sh): failed check cycles in a row before a section goes
 # direct, and the suffix of the selector that wraps the section's group.
 FAILOVER_FAILURES=3

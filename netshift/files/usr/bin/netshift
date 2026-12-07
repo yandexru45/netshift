@@ -4894,6 +4894,7 @@ subscription_clear_cache_and_redownload() {
 # sing-box funcs
 sing_box_configure_service() {
     local sing_box_enabled sing_box_user sing_box_config_path sing_box_conffile
+
     sing_box_enabled="$(uci_get "sing-box" "main" "enabled")"
     sing_box_user="$(uci_get "sing-box" "main" "user")"
 
@@ -9659,6 +9660,221 @@ check_fakeip() {
 # Arguments: section (UCI name)
 # Outputs: a JSON object on stdout; exit 1 when the section cannot be probed.
 #######################################
+# One ClientHello cure tried on a live connection (check_server): a one-shot
+# core instance is started next to the daemon with the section's outbound
+# chain and the cure applied, and one request to the latency-test target goes
+# through it. The provider sees exactly what it would see with the cure on, so
+# a completed request means the cure really carries traffic — and a cure that
+# fails here would not have helped if suggested. Prints "true"/"false".
+#
+# The shape mirrors the DNS benchmark tunnel (lib/dnsbench.sh): the outbound
+# chain of the section is copied from the generated configuration, one direct
+# inbound overrides its destination to the latency-test target, and the one
+# request is timed like the benchmark's queries.
+#
+# Arguments:
+#   $1 - the generated configuration path
+#   $2 - the leaf outbound tag (the server the section dials)
+#   $3 - fragment cure: 1/0
+#   $4 - record_fragment cure: 1/0
+check_server_cure_trial_once() {
+    local config_path="$1" leaf="$2" fragment="$3" record="$4"
+    local dir port pid waited code test_url bootstrap frag_flag rec_flag
+    local target_scheme target_host target_port target_path rest hostport
+    local trial_dns_strategy
+
+    [ "$fragment" -eq 1 ] && frag_flag=true || frag_flag=false
+    [ "$record" -eq 1 ] && rec_flag=true || rec_flag=false
+
+    config_get test_url "settings" "latency_test_url" "$LATENCY_TEST_URL_DEFAULT"
+    if ! printf '%s' "$test_url" | grep -Eq '^https?://[^[:space:]]+$'; then
+        test_url="$LATENCY_TEST_URL_DEFAULT"
+    fi
+    config_get bootstrap "settings" "bootstrap_dns_server" "77.88.8.8"
+
+    # scheme://host[:port][/path], the port from the URL or the scheme
+    # default. Split in the shell, not jq: the OpenWrt jq has no regex
+    # (capture) and only its string functions are safe to use.
+    rest="${test_url#*://}"
+    case "$test_url" in
+    https://*) target_scheme="https" ;;
+    *) target_scheme="http" ;;
+    esac
+    target_path="/"
+    case "$rest" in
+    */*)
+        hostport="${rest%%/*}"
+        target_path="/${rest#*/}"
+        ;;
+    *) hostport="$rest" ;;
+    esac
+    case "$hostport" in
+    *:*)
+        target_host="${hostport%%:*}"
+        target_port="${hostport##*:}"
+        ;;
+    *)
+        target_host="$hostport"
+        if [ "$target_scheme" = "https" ]; then target_port=443; else target_port=80; fi
+        ;;
+    esac
+    case "$target_host" in
+    "" | *[!A-Za-z0-9.-]*) return 1 ;;
+    esac
+    case "$target_port" in
+    '' | *[!0-9]*) return 1 ;;
+    esac
+
+    dir="$(mktemp -d)" || return 1
+    # $$ alone is the same for every section of one background job (it does
+    # not change in a subshell), so mix in the clock: a check running next to
+    # the background job starts at another time, and two checks running side
+    # by side must not land on the same port and talk through each other's
+    # tunnel (RANDOM is not POSIX and stays out).
+    port=$((SERVER_CHECK_TRIAL_PORT_BASE + (($$ + $(date +%s)) % SERVER_CHECK_TRIAL_PORT_SPAN)))
+
+    # the same address-family policy the generated configuration uses
+    # (sing_box_configure_dns): a router without IPv6 must not have its trial
+    # fail because the bootstrap resolver also answers AAAA.
+    trial_dns_strategy="ipv4_only"
+    netshift_ipv6_enabled && trial_dns_strategy="prefer_ipv4"
+
+    if ! jq -n --slurpfile cfg "$config_path" --arg leaf "$leaf" \
+        --argjson fragment "$frag_flag" --argjson record "$rec_flag" \
+        --argjson listen_port "$port" --arg host "$target_host" \
+        --argjson target_port "$target_port" --arg bootstrap "$bootstrap" \
+        --arg strategy "$trial_dns_strategy" '
+        ($cfg[0].outbounds // []) as $all
+        | def chain($tag): ([$all[] | select(.tag == $tag)] | first) as $o
+            | if $o == null then error("outbound " + $tag + " is not in the configuration")
+              else [$o] + (if (($o.detour // "") != "") then chain($o.detour) else [] end) end;
+        (chain($leaf)) as $chain
+        | ($chain | map(if .tag == $leaf then
+              .tls = ((.tls // {})
+                + (if $fragment then {fragment: true} else {} end)
+                + (if $record then {record_fragment: true} else {} end))
+            else . end)) as $outbounds
+        | {
+            log: {level: "error"},
+            dns: {servers: [{type: "udp", tag: "bootstrap-dns-server", server: $bootstrap}],
+                  strategy: $strategy},
+            inbounds: [{
+                type: "direct", tag: "trial-in",
+                listen: "127.0.0.1", listen_port: $listen_port,
+                override_address: $host, override_port: $target_port
+            }],
+            outbounds: $outbounds,
+            route: {
+                rules: [{inbound: ["trial-in"], action: "route", outbound: $leaf}],
+                final: $leaf,
+                default_domain_resolver: "bootstrap-dns-server"
+            }
+          }' > "$dir/config.json" 2> /dev/null; then
+        rm -rf "$dir"
+        return 1
+    fi
+    if ! sing_box_oneshot check -c "$dir/config.json" > /dev/null 2>&1; then
+        rm -rf "$dir"
+        return 1
+    fi
+
+    # A plain command with the ceiling, not the sing_box_oneshot function:
+    # $! must be the core itself so the kill below reaches it (dnsbench.sh).
+    sing_box_oneshot_memlimit_init
+    GOMEMLIMIT="$NETSHIFT_ONESHOT_GOMEMLIMIT" sing-box run -c "$dir/config.json" > /dev/null 2>&1 &
+    pid=$!
+
+    # wait for the trial inbound to accept connections (bounded)
+    waited=0
+    while [ "$waited" -lt 6 ]; do
+        curl -s -o /dev/null --connect-timeout 1 "telnet://127.0.0.1:$port" < /dev/null 2> /dev/null && break
+        kill -0 "$pid" 2> /dev/null || break
+        sleep 1
+        waited=$((waited + 1))
+    done
+
+    # --connect-to, not --resolve: --resolve keeps the original port (the
+    # request would go to 127.0.0.1:80/443), while --connect-to reroutes
+    # host:port to the trial port — the Host header and the TLS SNI stay those
+    # of the target, so the far end sees a normal request.
+    code="$(curl -s -o /dev/null -m 6 -w '%{http_code}' \
+        --connect-to "$target_host:$target_port:127.0.0.1:$port" \
+        "$target_scheme://$target_host:$target_port$target_path" 2> /dev/null)"
+    [ "$code" = "000" ] && code=""
+
+    kill "$pid" 2> /dev/null
+    wait "$pid" 2> /dev/null
+    rm -rf "$dir"
+
+    [ -n "$code" ]
+}
+
+# Decides which ClientHello cures check_server tries on a live connection and
+# tries them (see check_server_cure_trial_once). The candidate is the cure the
+# section does not have on yet, applied next to the ones already on — exactly
+# the configuration enabling it would produce. Sets TRIAL_TRIED, TRIAL_HELPED
+# and TRIAL_CURE ("record_fragment" / "fragment" / "") for the report.
+#
+# Arguments:
+#   $1 - the generated configuration path
+#   $2 - the leaf outbound tag
+#   $3 - cure_fragment on (1/0)
+#   $4 - cure_record_fragment on (1/0)
+check_server_cure_trial() {
+    local config_path="$1" leaf="$2" fragment_on="$3" record_on="$4"
+    local leaf_type has_tls standalone
+
+    TRIAL_TRIED="false"
+    TRIAL_HELPED="false"
+    TRIAL_CURE=""
+
+    leaf_type="$(jq -r --arg tag "$leaf" '.outbounds[]? | select(.tag == $tag) | .type // empty' "$config_path" 2> /dev/null)"
+    case "$leaf_type" in
+    # QUIC protocols have no TCP ClientHello, so the cures do not apply (the
+    # facade leaves them out for these links too).
+    hysteria2 | tuic) return 0 ;;
+    esac
+    # a cure rewrites a TLS greeting: without one there is nothing to try
+    has_tls="$(jq -r --arg tag "$leaf" '.outbounds[]? | select(.tag == $tag) | .tls.enabled // false' "$config_path" 2> /dev/null)"
+    [ "$has_tls" = "true" ] || return 0
+
+    # both cures already on: nothing left to try (the suggestion then names
+    # the spoof cure or the server itself)
+    [ "$record_on" -eq 1 ] && [ "$fragment_on" -eq 1 ] && return 0
+
+    standalone=0
+    is_min_package_version "$(get_sing_box_version)" "$SB_TLS_FRAGMENT_STANDALONE_MIN" && standalone=1
+
+    TRIAL_TRIED="true"
+
+    if [ "$record_on" -eq 0 ]; then
+        # record_fragment first: the record rewrite works where a plain split
+        # does not, so it is the likelier fix.
+        if check_server_cure_trial_once "$config_path" "$leaf" "$fragment_on" 1; then
+            TRIAL_HELPED="true"
+            TRIAL_CURE="record_fragment"
+            return 0
+        fi
+        if [ "$fragment_on" -eq 0 ]; then
+            # the fragment cure alone (up to sing-box 1.12 it installs the
+            # wrapper only together with record_fragment — same as the facade)
+            if check_server_cure_trial_once "$config_path" "$leaf" 1 "$([ "$standalone" -eq 1 ] && echo 0 || echo 1)"; then
+                TRIAL_HELPED="true"
+                TRIAL_CURE="fragment"
+                return 0
+            fi
+        fi
+    else
+        # record_fragment is on and does not carry the traffic alone: try the
+        # split next to it.
+        if check_server_cure_trial_once "$config_path" "$leaf" 1 1; then
+            TRIAL_HELPED="true"
+            TRIAL_CURE="fragment"
+            return 0
+        fi
+    fi
+}
+
 check_server() {
     local section="$1"
     local connection_type proxy_config_type config_path
@@ -9734,12 +9950,39 @@ check_server() {
     config_get_bool cure_no_mlkem_on "$section" "cure_no_mlkem" 0
 
     local verdict suggestion
+    local trial_tried="false" trial_helped="false" trial_cure=""
     if [ "${delay:-0}" -gt 0 ] 2> /dev/null; then
         verdict="works"
         suggestion="none"
     elif [ "$tcp_ok" = "true" ]; then
         verdict="dpi_block"
-        if [ "$cure_fragment_on" -eq 1 ] && [ "$cure_record_on" -eq 1 ]; then
+        # Try the ClientHello cures on a live connection before suggesting
+        # them: only a cure that really carried a request is suggested, and a
+        # cure that was tried and did not help is reported as such, instead
+        # of a blind "set cure_fragment=1". Not for a hand-written outbound
+        # JSON: the cures do not apply to it (set_section_tls_cure skips it
+        # too).
+        if [ "$proxy_config_type" != "outbound" ]; then
+            check_server_cure_trial "$config_path" "$tag" "$cure_fragment_on" "$cure_record_on"
+            trial_tried="$TRIAL_TRIED"
+            trial_helped="$TRIAL_HELPED"
+            trial_cure="$TRIAL_CURE"
+        fi
+        if [ "$trial_helped" = "true" ]; then
+            case "$trial_cure" in
+            record_fragment)
+                suggestion="set cure_record_fragment=1 — verified: with the greeting rewritten into small TLS records a request went through"
+                ;;
+            *)
+                suggestion="set cure_fragment=1 — verified: with the greeting split into TCP segments a request went through"
+                ;;
+            esac
+        elif [ "$trial_tried" = "true" ]; then
+            suggestion="the ClientHello cures were tried on a live connection and did not help: the server most likely rejects this client itself (check the link, keys and transport), or the provider blocks by another method"
+            if is_min_package_version "$(get_sing_box_version)" "$SB_TLS_SPOOF_MIN"; then
+                suggestion="$suggestion; try cure_spoof_sni=<whitelisted site>"
+            fi
+        elif [ "$cure_fragment_on" -eq 1 ] && [ "$cure_record_on" -eq 1 ]; then
             suggestion="fragment and record_fragment are already on; try cure_spoof_sni (a whitelisted SNI mask) or check the server itself"
         elif [ "$cure_fragment_on" -eq 1 ]; then
             suggestion="set cure_record_fragment=1 (rewrite the greeting into small TLS records)"
@@ -9766,10 +10009,195 @@ check_server() {
         --argjson cure_record_fragment "$([ "$cure_record_on" -eq 1 ] && echo true || echo false)" \
         --argjson cure_no_mlkem "$([ "$cure_no_mlkem_on" -eq 1 ] && echo true || echo false)" \
         --argjson cure_spoof "$([ "$cure_spoof_on" -eq 1 ] && echo true || echo false)" \
+        --argjson trial_tried "$trial_tried" \
+        --argjson trial_helped "$trial_helped" \
+        --arg trial_cure "$trial_cure" \
         '{section: $section, outbound: $tag, server: $server, port: $port,
           delay_ms: $delay, tcp_ok: $tcp_ok, verdict: $verdict, suggestion: $suggestion,
           cure: {fragment: $cure_fragment, record_fragment: $cure_record_fragment,
-                 no_mlkem: $cure_no_mlkem, spoof: $cure_spoof}}'
+                 no_mlkem: $cure_no_mlkem, spoof: $cure_spoof},
+          cure_trial: {tried: $trial_tried, helped: $trial_helped, cure: $trial_cure}}'
+}
+
+# check_servers: the background job behind the dashboard's "Check all
+# servers" button: every proxy section gets the full check_server verdict —
+# including the live ClientHello-cure trials — one section at a time, each
+# within a budget (a straggler is marked timed out
+# and the job moves on). The report file is rewritten after every section, so
+# a polling page fills in as the results land; sections still waiting show as
+# pending.
+#
+# The state file (SERVER_CHECK_STATE_FILE) holds {running, started_at,
+# updated_at, pid, total, done, results: [<check_server output> | {section,
+# verdict: "timeout"}]}.
+
+# foreach_active_section handler: collects the proxy sections to check.
+_check_servers_collect() {
+    local section="$1"
+    local connection_type
+
+    config_get connection_type "$section" "connection_type"
+    if [ "$connection_type" = "proxy" ]; then
+        CHECK_SERVER_SECTIONS="$CHECK_SERVER_SECTIONS $section"
+    fi
+    return 0
+}
+
+# Rewrites the state file atomically.
+_check_servers_save() {
+    local json="$1"
+    local tmp_file
+
+    tmp_file="${SERVER_CHECK_STATE_FILE}.tmp.$$"
+    printf '%s\n' "$json" > "$tmp_file" && mv "$tmp_file" "$SERVER_CHECK_STATE_FILE"
+    rm -f "$tmp_file" 2> /dev/null
+}
+
+# 0 while the recorded job is running and its worker is alive. A state that
+# claims running with a dead worker (crash, reboot leftovers) is rewritten as
+# finished first, so the UI never polls a dead job forever.
+check_servers_job_alive() {
+    local pid
+
+    [ -s "$SERVER_CHECK_STATE_FILE" ] || return 1
+    jq -e '.running == true' "$SERVER_CHECK_STATE_FILE" > /dev/null 2>&1 || return 1
+
+    pid="$(jq -r '.pid // 0' "$SERVER_CHECK_STATE_FILE" 2>/dev/null)"
+    case "$pid" in
+    "" | *[!0-9]*) pid=0 ;;
+    esac
+    if [ "$pid" -gt 0 ] && kill -0 "$pid" 2> /dev/null; then
+        return 0
+    fi
+
+    _check_servers_save "$(jq -c --argjson now "$(date +%s)" \
+        '. + {running: false, updated_at: $now,
+              message: "the check did not finish (its worker is gone)"}' \
+        "$SERVER_CHECK_STATE_FILE" 2>/dev/null || echo '{running: false}')"
+    return 1
+}
+
+# `netshift check_servers start`: one job at a time. Starts the detached
+# worker (the same re-exec + setsid escape the health monitor and the
+# subscription retry worker use, with the procd lock fd closed) and echoes the
+# fresh state.
+check_servers_start() {
+    local total
+
+    if check_servers_job_alive; then
+        jq -c '. + {started: false, message: "a check is already running"}' "$SERVER_CHECK_STATE_FILE"
+        return 0
+    fi
+
+    config_load "$NETSHIFT_CONFIG"
+    CHECK_SERVER_SECTIONS=""
+    foreach_active_section _check_servers_collect
+    total="$(printf '%s' "$CHECK_SERVER_SECTIONS" | wc -w | tr -d ' ')"
+    case "$total" in
+    '' | *[!0-9]*) total=0 ;;
+    esac
+    if [ "$total" -eq 0 ]; then
+        jq -nc '{running: false, started: false, total: 0, done: 0, results: [],
+                  message: "no proxy sections to check"}'
+        return 0
+    fi
+
+    _check_servers_save "$(jq -nc --argjson now "$(date +%s)" --argjson total "$total" \
+        '{running: true, started_at: $now, updated_at: $now, pid: 0,
+          total: $total, done: 0, results: [], message: "checking"}')"
+
+    # Re-exec gives the worker its own $$ and closes the inherited procd lock
+    # (see start_subscription_startup_retry_worker).
+    if command -v setsid > /dev/null 2>&1; then
+        setsid /bin/sh -c 'exec 1000>&- 2>/dev/null; exec /usr/bin/netshift __check_servers' < /dev/null > /dev/null 2>&1 &
+    else
+        /bin/sh -c 'exec 1000>&- 2>/dev/null; exec /usr/bin/netshift __check_servers' < /dev/null > /dev/null 2>&1 &
+    fi
+
+    # the worker rewrites the state as soon as it has its pid; the answer
+    # carries what is on file either way (a check that already finished reads
+    # finished, and started tells the page a run was started)
+    sleep 1
+    jq -c '. + {started: true}' "$SERVER_CHECK_STATE_FILE" 2>/dev/null ||
+        jq -nc '{running: true, started: true, total: $total, done: 0, results: []}' --argjson total "$total"
+}
+
+# `netshift check_servers report`: the current state, stale-running purged.
+check_servers_report() {
+    if [ ! -s "$SERVER_CHECK_STATE_FILE" ]; then
+        jq -nc '{running: false, total: 0, done: 0, results: [],
+                  message: "no check has run yet"}'
+        return 0
+    fi
+    check_servers_job_alive || true
+    cat "$SERVER_CHECK_STATE_FILE"
+}
+
+# Hidden subcommand __check_servers: the worker itself. Launched only by
+# check_servers_start (setsid, procd lock fd 1000 closed). Not part of the
+# public CLI / help.
+check_servers_worker() {
+    local section budget result tmp_file cpid waited pid
+    local json
+
+    config_load "$NETSHIFT_CONFIG"
+    CHECK_SERVER_SECTIONS=""
+    foreach_active_section _check_servers_collect
+    if [ -z "$(printf '%s' "$CHECK_SERVER_SECTIONS" | tr -d ' ')" ]; then
+        _check_servers_save "$(jq -nc '{running: false, total: 0, done: 0, results: [],
+            message: "no proxy sections to check"}')"
+        return 0
+    fi
+
+    # record our own pid (the launcher wrote 0) and the section list as it is
+    # now — the count the start wrote may be from a slightly older UCI state
+    _check_servers_save "$(jq -c --argjson pid $$ --argjson total "$(printf '%s' "$CHECK_SERVER_SECTIONS" | wc -w | tr -d ' ')" \
+        '.pid = $pid | .total = $total | .done = 0 | .results = []' \
+        "$SERVER_CHECK_STATE_FILE")"
+
+    budget="$SERVER_CHECK_SECTION_BUDGET_SECONDS"
+    for section in $CHECK_SERVER_SECTIONS; do
+        tmp_file="$(mktemp)"
+        (check_server "$section" > "$tmp_file" 2> /dev/null) &
+        cpid=$!
+        waited=0
+        while kill -0 "$cpid" 2> /dev/null && [ "$waited" -lt "$budget" ]; do
+            sleep 1
+            waited=$((waited + 1))
+        done
+        if kill -0 "$cpid" 2> /dev/null; then
+            # over budget: give up on this section and move on
+            kill "$cpid" 2> /dev/null
+            wait "$cpid" 2> /dev/null
+            # a check killed mid-trial can leave its one-shot core behind:
+            # stop any core running a trial config (a mktemp directory)
+            for pid in $(sing_box_pids); do
+                if read_proc_cmdline "$pid" | grep -q '^/tmp/tmp\..*/config\.json$'; then
+                    kill "$pid" 2> /dev/null
+                fi
+            done
+            result="$(jq -nc --arg section "$section" \
+                '{section: $section, verdict: "timeout",
+                  suggestion: "the check did not finish in time"}')"
+        else
+            wait "$cpid" 2> /dev/null
+            result="$(cat "$tmp_file" 2> /dev/null)"
+        fi
+        rm -f "$tmp_file"
+
+        if ! printf '%s' "$result" | jq -e . > /dev/null 2>&1; then
+            result="$(jq -nc --arg section "$section" \
+                '{section: $section, error: "the check returned no result"}')"
+        fi
+
+        json="$(cat "$SERVER_CHECK_STATE_FILE" 2>/dev/null)"
+        _check_servers_save "$(printf '%s' "$json" | jq -c --argjson now "$(date +%s)" --argjson result "$result" \
+            '.updated_at = $now | .done = (.done + 1) | .results += [$result]')"
+    done
+
+    _check_servers_save "$(jq -c --argjson now "$(date +%s)" \
+        '.running = false | .updated_at = $now | .message = "done"' \
+        "$SERVER_CHECK_STATE_FILE")"
 }
 
 # The member a group currently uses (Clash API /proxies/<tag>.now). Empty when
@@ -10444,6 +10872,10 @@ Available commands:
                             Show which section, DNS server or block handles a domain or IP
     check_server <section>  Verdict of a section's server: works / dpi_block (frozen or
                             dropped TLS greeting - a cure is suggested) / no_answer
+    check_servers <start|report>
+                            The dashboard's "Check all servers": start the background
+                            check of every proxy section (one at a time, each within a
+                            budget, the cure trials included) / print its live report
     get_wan_addresses       Print the WAN addresses and the EDNS Client Subnet each one gives as JSON
     get_lan_info            Print the LAN subnets and static DHCP leases as JSON
     dhcp_host_set <mac> <ip> [name]
@@ -10561,6 +10993,22 @@ check_sing_box_logs)
     ;;
 check_server)
     check_server "${2:-}"
+    ;;
+check_servers)
+    case "${2:-}" in
+    start) check_servers_start ;;
+    report | "") check_servers_report ;;
+    *)
+        echo '{"error":"use start or report"}'
+        exit 1
+        ;;
+    esac
+    ;;
+__check_servers)
+    # Hidden subcommand: the "check all servers" worker, launched only by
+    # check_servers_start (setsid, procd lock fd 1000 closed). Not part of the
+    # public CLI / help.
+    check_servers_worker
     ;;
 check_environment)
     check_environment

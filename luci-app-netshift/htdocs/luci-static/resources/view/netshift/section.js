@@ -1520,7 +1520,7 @@ function createSectionContent(section) {
     "_server_verdict",
     _("Server verdict"),
     _(
-      "Whether this section's server answers: the latency probe through the tunnel and one TCP connect. A dpi_block verdict means the provider drops or freezes the TLS greeting — the suggested cure (fragment, record fragments or an SNI mask) is below.",
+      "Whether this section's server answers: the latency probe through the tunnel and one TCP connect. A dpi_block verdict means the provider drops or freezes the TLS greeting — the suggested cure (fragment, record fragments or an SNI mask) is below. A cure is suggested only after it is tried on a live connection, so only one that really helps is named.",
     ),
   );
   o.rawhtml = true;
@@ -1566,7 +1566,14 @@ function createSectionContent(section) {
                 }[data.verdict || ""] || data.verdict;
               const rows = [`${data.server}:${data.port} — ${verdictLine}`];
               if (data.suggestion && data.suggestion !== "none") {
-                rows.push(data.suggestion);
+                // The live cure trial (check_server): the suggestion names a
+                // cure only after a one-shot instance really carried a request
+                // with it (✅); a cure that was tried and did not help is
+                // reported as such (⚠️) instead of a blind "set it".
+                const trial = data.cure_trial;
+                const mark =
+                  trial && trial.tried ? (trial.helped ? "✅ " : "⚠️ ") : "";
+                rows.push(`${mark}${data.suggestion}`);
               }
               result.replaceChildren(
                 ...rows.map((row, i) =>

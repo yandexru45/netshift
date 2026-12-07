@@ -29,6 +29,7 @@ import {
   IRefreshFeedTarget,
   renderSections,
   renderSectionsToolbar,
+  renderServerCheck,
   renderWidget,
 } from './partials';
 import { fetchServicesInfo } from '../../fetchers';
@@ -347,6 +348,175 @@ async function handleRefreshAllSubscriptions() {
 
 // Renderer
 
+// The "check all servers" job (netshift check_servers): the report lands one
+// section at a time, so the page polls it while the worker runs.
+const SERVER_CHECK_POLL_INTERVAL = 3000;
+
+// UCI section name -> the name the dashboard shows for it. The report names
+// sections by their UCI name; the dashboard knows that name as the group's
+// sectionName (subscriptions) or displayName (the rest), and its code may be
+// the section's outbound tag (`<section>-out`).
+function serverCheckSectionNames(): Record<string, string> {
+  const names: Record<string, string> = {};
+
+  for (const group of store.get().sectionsWidget.data) {
+    const uci = group.sectionName ?? group.displayName;
+
+    if (uci) {
+      names[uci] = group.displayName || uci;
+    }
+    if (group.code?.endsWith('-out')) {
+      const byTag = group.code.slice(0, -4);
+
+      if (!names[byTag]) {
+        names[byTag] = group.displayName || uci || byTag;
+      }
+    }
+  }
+
+  return names;
+}
+
+function renderServerCheckWidget() {
+  const container = document.getElementById('dashboard-server-check');
+  const sectionsWidget = store.get().sectionsWidget;
+
+  container?.replaceChildren(
+    renderServerCheck({
+      visible:
+        !sectionsWidget.loading &&
+        !sectionsWidget.failed &&
+        !sectionsWidget.notConfigured &&
+        sectionsWidget.data.length > 0,
+      starting: store.get().serverCheck.starting,
+      running:
+        store.get().serverCheck.report?.running === true &&
+        store.get().serverCheck.polling,
+      disabled: store.get().serverCheck.starting,
+      report: store.get().serverCheck.report,
+      sectionNames: serverCheckSectionNames(),
+      onStart: handleStartServerCheck,
+    }),
+  );
+}
+
+// Polls the live report until the worker finishes (or the answer is lost).
+async function pollServerCheckReport() {
+  if (store.get().serverCheck.polling) {
+    return;
+  }
+
+  store.set({
+    serverCheck: { ...store.get().serverCheck, polling: true },
+  });
+
+  try {
+    for (;;) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, SERVER_CHECK_POLL_INTERVAL),
+      );
+
+      let report: NetShift.ServersCheckReport | null = null;
+
+      try {
+        const response = await NetShiftShellMethods.checkServersReport();
+
+        report = response.success ? response.data : null;
+      } catch (e) {
+        logger.error('[DASHBOARD]', 'pollServerCheckReport: failed', e);
+      }
+
+      if (!report) {
+        break;
+      }
+
+      store.set({
+        serverCheck: { ...store.get().serverCheck, report },
+      });
+      renderServerCheckWidget();
+
+      if (!report.running) {
+        return;
+      }
+    }
+  } finally {
+    store.set({
+      serverCheck: { ...store.get().serverCheck, polling: false },
+    });
+    renderServerCheckWidget();
+  }
+}
+
+async function handleStartServerCheck() {
+  const state = store.get().serverCheck;
+
+  if (state.starting || state.polling) {
+    return;
+  }
+
+  store.set({
+    serverCheck: { ...state, starting: true },
+  });
+  renderServerCheckWidget();
+
+  try {
+    const response = await NetShiftShellMethods.checkServersStart();
+    const report = response.success ? response.data : null;
+
+    if (report) {
+      store.set({
+        serverCheck: {
+          ...store.get().serverCheck,
+          report,
+          starting: false,
+        },
+      });
+
+      if (report.message) {
+        showToast(_(report.message), 'info');
+      }
+
+      if (report.running) {
+        void pollServerCheckReport();
+      }
+    } else {
+      showToast(_('Failed to start the check'), 'error');
+    }
+  } catch (e) {
+    logger.error('[DASHBOARD]', 'handleStartServerCheck: failed', e);
+    showToast(_('Failed to start the check'), 'error');
+  } finally {
+    store.set({
+      serverCheck: { ...store.get().serverCheck, starting: false },
+    });
+    renderServerCheckWidget();
+  }
+}
+
+// A job started elsewhere (another tab, an earlier visit) may still be
+// running: pick its report up on mount instead of showing nothing.
+async function loadServerCheckState() {
+  try {
+    const response = await NetShiftShellMethods.checkServersReport();
+    const report = response.success ? response.data : null;
+
+    if (!report) {
+      return;
+    }
+
+    store.set({
+      serverCheck: { ...store.get().serverCheck, report },
+    });
+    renderServerCheckWidget();
+
+    if (report.running) {
+      void pollServerCheckReport();
+    }
+  } catch (e) {
+    logger.error('[DASHBOARD]', 'loadServerCheckState: failed', e);
+  }
+}
+
 async function renderSectionsWidget() {
   logger.debug('[DASHBOARD]', 'renderSectionsWidget');
   const sectionsWidget = store.get().sectionsWidget;
@@ -392,6 +562,10 @@ async function renderSectionsWidget() {
       onRefreshAll: handleRefreshAllSubscriptions,
     }),
   );
+
+  // The section list may have changed: the report names and the visibility
+  // of the "check all servers" row follow it.
+  renderServerCheckWidget();
 
   const renderedWidgets = sectionsWidget.data.map((section) =>
     renderSections({
@@ -813,6 +987,7 @@ export async function initController(): Promise<void> {
     onPageMount();
     void loadUpdateNotice();
     void loadPinGuardEvents();
+    void loadServerCheckState();
 
     if (!listenersRegistered) {
       listenersRegistered = true;

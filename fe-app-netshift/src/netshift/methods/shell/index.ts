@@ -117,7 +117,27 @@ export const NetShiftShellMethods = {
       NetShift.AvailableMethods.CHECK_SERVER,
       [section],
       undefined,
-      { nobatch: true, timeout: 20000 },
+      // The verdict may run two live cure trials (~12 s each) next to the
+      // latency probe: bounded by the same budget the "check all servers"
+      // job gives one section.
+      { nobatch: true, timeout: 45000 },
+    ),
+  // The dashboard's "Check all servers": start the background job that checks
+  // every proxy section one at a time (the per-section budget is ~35 s, so the
+  // whole run cannot be one call) and read its live report.
+  checkServersStart: async () =>
+    callBaseMethod<NetShift.ServersCheckReport>(
+      NetShift.AvailableMethods.CHECK_SERVERS,
+      ['start'],
+      undefined,
+      { nobatch: true, timeout: 15000 },
+    ),
+  checkServersReport: async () =>
+    callBaseMethod<NetShift.ServersCheckReport>(
+      NetShift.AvailableMethods.CHECK_SERVERS,
+      ['report'],
+      undefined,
+      { nobatch: true, timeout: 15000 },
     ),
   panicStatus: async () =>
     callBaseMethod<NetShift.PanicStatus>(
