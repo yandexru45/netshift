@@ -18,6 +18,7 @@ interface ExecuteShellCommandResponse {
   code?: number;
 }
 
+let execNoBatchRpc: unknown;
 let execNoBatch:
   | ((
       command: string,
@@ -37,6 +38,7 @@ const READ_COMMANDS = new Set([
   'get_system_info',
   'get_lan_info',
   'get_subscription_info',
+  'get_vpn_status',
   'get_pin_guard_events',
   'auto_update_status',
   'check_logs',
@@ -46,6 +48,7 @@ const READ_CLASH_COMMANDS = new Set([
   'get_proxies',
   'get_connections',
   'get_proxy_latency',
+  'ui_status',
 ]);
 
 function readOnlyCommand(command: string, args: string[]): string {
@@ -67,12 +70,15 @@ async function execWithoutBatching(
   command: string,
   args: string[],
 ): Promise<ExecuteShellCommandResponse> {
-  execNoBatch ??= rpc.declare<ExecuteShellCommandResponse | number>({
-    object: 'file',
-    method: 'exec',
-    params: ['command', 'params', 'env'],
-    nobatch: true,
-  });
+  if (!execNoBatch || execNoBatchRpc !== rpc) {
+    execNoBatchRpc = rpc;
+    execNoBatch = rpc.declare<ExecuteShellCommandResponse | number>({
+      object: 'file',
+      method: 'exec',
+      params: ['command', 'params', 'env'],
+      nobatch: true,
+    });
+  }
 
   const reply = await execNoBatch(command, args);
 

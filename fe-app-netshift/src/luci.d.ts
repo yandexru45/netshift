@@ -52,11 +52,11 @@ declare global {
   const _ = (_key: string) => string;
 
   const ui: {
-    showModal: (_title: stirng, _content: HtmlElement) => undefined;
+    showModal: (_title: string, _content: HTMLElement) => undefined;
     hideModal: () => undefined;
     addNotification: (
       _title: string,
-      _children: HtmlElement | HtmlElement[],
+      _children: HTMLElement | HTMLElement[],
       _className?: string,
     ) => undefined;
   };

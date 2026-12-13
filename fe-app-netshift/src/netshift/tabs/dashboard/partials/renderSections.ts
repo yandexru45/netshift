@@ -5,8 +5,14 @@ import type { DashboardViewMode } from '../../../../helpers/dashboardView';
 import { sortOutboundsByLatency } from '../sortOutbounds';
 import {
   describeSubscriptionInfo,
+  formatRelativeAge,
+  formatSubscriptionSchedule,
+  isSubscriptionStale,
   type SubscriptionInfo,
 } from '../../../../helpers/subscriptionInfo';
+import { formatSelectionReason } from '../../../../helpers/dashboardSelection';
+import { describeVpnStatus } from '../../../../helpers/vpnStatus';
+import { canWriteNetshift } from '../../../../helpers/serverCheck';
 import { prettyBytes } from '../../../../helpers/prettyBytes';
 
 // The color class of a delay: the same thresholds for tiles and list rows.
@@ -128,14 +134,43 @@ function renderSkeleton(style: string) {
   });
 }
 
-// One line per feed: traffic used of the quota, and when the account ends.
-function renderSubscriptionInfo(infos: SubscriptionInfo[]) {
+function fmt(template: string, ...args: Array<string | number>): string {
+  let index = 0;
+
+  return template.replace(/%s/g, () => String(args[index++] ?? ''));
+}
+
+// One line per feed: traffic used of the quota, schedule, relative refresh age and stale warning.
+function renderSubscriptionInfo(
+  infos: SubscriptionInfo[],
+  section: NetShift.OutboundGroup,
+) {
   const now = Math.floor(Date.now() / 1000);
+  const interval = section.subscriptionUpdateInterval;
+  const updateTime = section.subscriptionUpdateTime;
+
+  if (infos.length === 0) {
+    const schedule = formatSubscriptionSchedule(interval, updateTime);
+
+    if (!schedule) {
+      return null;
+    }
+
+    return E('div', { class: 'pdk_dashboard-page__subscription-info' }, [
+      E('div', { class: 'pdk_dashboard-page__subscription-info__row' }, [
+        E(
+          'span',
+          { class: 'pdk_dashboard-page__subscription-info__text' },
+          `${_('Schedule')}: ${schedule}`,
+        ),
+      ]),
+    ]);
+  }
 
   return E(
     'div',
     { class: 'pdk_dashboard-page__subscription-info' },
-    infos.map((info) => {
+    infos.map((info, index) => {
       const line = describeSubscriptionInfo(info, now);
       const parts: string[] = [];
 
@@ -161,28 +196,65 @@ function renderSubscriptionInfo(infos: SubscriptionInfo[]) {
         parts.push(_('Failed to update subscription'));
       }
       if (info.usingCache) parts.push(_('Using cached servers'));
-      if (info.lastSuccess && info.lastSuccess > 0 && info.lastSuccess <= now) {
-        parts.push(
-          _('Last successful refresh: %s').format(
-            new Date(info.lastSuccess * 1000).toLocaleString(),
-          ),
-        );
+
+      const schedule =
+        index === 0 || interval === 'provider'
+          ? formatSubscriptionSchedule(interval, updateTime, info.updateHours)
+          : null;
+      if (schedule) {
+        parts.push(`${_('Schedule')}: ${schedule}`);
       }
+
+      const age = formatRelativeAge(info.lastSuccess, now);
+      const exactTime =
+        info.lastSuccess && info.lastSuccess > 0 && info.lastSuccess <= now
+          ? new Date(info.lastSuccess * 1000).toLocaleString()
+          : '';
+      if (age) {
+        parts.push(fmt(_('Updated %s'), age));
+      }
+
+      const stale = isSubscriptionStale(
+        info.lastSuccess,
+        interval,
+        now,
+        info.updateHours,
+      );
 
       const feedLabel =
         line.title ||
-        (info.feedNumber ? _('Feed %s').format(info.feedNumber) : '');
+        (info.feedNumber ? fmt(_('Feed %s'), info.feedNumber) : '');
       const name = infos.length > 1 && feedLabel ? `${feedLabel}: ` : '';
       const text = E(
         'span',
         {
           class: `pdk_dashboard-page__subscription-info__text${line.exhausted ? ' pdk_dashboard-page__subscription-info__text--exhausted' : ''}`,
+          ...(exactTime
+            ? { title: fmt(_('Last successful refresh: %s'), exactTime) }
+            : {}),
         },
         name + parts.join(' · '),
       );
 
       return E('div', { class: 'pdk_dashboard-page__subscription-info__row' }, [
-        text,
+        E('div', { class: 'pdk_dashboard-page__subscription-info__line' }, [
+          text,
+          ...(stale
+            ? [
+                E(
+                  'span',
+                  {
+                    class:
+                      'pdk_dashboard-page__pill pdk_dashboard-page__pill--warning',
+                    title: _(
+                      'Subscription cache is older than twice the configured update interval',
+                    ),
+                  },
+                  _('Stale'),
+                ),
+              ]
+            : []),
+        ]),
         ...(line.percent !== null
           ? [
               E(
@@ -200,6 +272,105 @@ function renderSubscriptionInfo(infos: SubscriptionInfo[]) {
       ]);
     }),
   );
+}
+
+function renderSelectionStatus(
+  section: NetShift.OutboundGroup,
+  onChooseOutbound: (selector: string, tag: string) => void,
+) {
+  const info = section.selectionInfo;
+
+  if (!info) {
+    return null;
+  }
+
+  const reason = formatSelectionReason(info);
+  const showReturnAuto =
+    info.mode === 'manual' && Boolean(info.autoGroupCode) && canWriteNetshift();
+
+  if (!info.failoverActive && !reason && !showReturnAuto) {
+    return null;
+  }
+
+  return E('div', { class: 'pdk_dashboard-page__meta-bar' }, [
+    ...(info.failoverActive
+      ? [
+          E(
+            'span',
+            {
+              class:
+                'pdk_dashboard-page__pill pdk_dashboard-page__pill--warning',
+            },
+            _('Failover: Direct — servers unavailable'),
+          ),
+        ]
+      : []),
+    ...(reason
+      ? [E('span', { class: 'pdk_dashboard-page__meta-bar__text' }, reason)]
+      : []),
+    ...(showReturnAuto
+      ? [
+          renderButton({
+            text: _('Return to auto'),
+            onClick: () => onChooseOutbound(section.code, info.autoGroupCode!),
+            classNames: ['pdk_dashboard-page__return-auto'],
+          }),
+        ]
+      : []),
+  ]);
+}
+
+function renderVpnStatusBar(vpnStatus: NetShift.VpnTunnelStatus) {
+  const now = Math.floor(Date.now() / 1000);
+  const summary = describeVpnStatus(vpnStatus, now);
+  const protoText =
+    summary.interfaceName && summary.protocolLabel !== summary.interfaceName
+      ? `${summary.protocolLabel} · ${summary.interfaceName}`
+      : summary.protocolLabel;
+
+  return E('div', { class: 'pdk_dashboard-page__meta-bar' }, [
+    E(
+      'span',
+      {
+        class: `pdk_dashboard-page__pill ${summary.up ? 'pdk_dashboard-page__pill--up' : 'pdk_dashboard-page__pill--down'}`,
+      },
+      summary.stateLabel,
+    ),
+    E('span', { class: 'pdk_dashboard-page__meta-bar__item' }, protoText),
+    ...(summary.handshakeAge
+      ? [
+          E(
+            'span',
+            {
+              class: `pdk_dashboard-page__meta-bar__item${summary.handshakeStale ? ' pdk_dashboard-page__meta-bar__item--warning' : ''}`,
+            },
+            fmt(_('Handshake: %s'), summary.handshakeAge),
+          ),
+        ]
+      : summary.noHandshake
+        ? [
+            E(
+              'span',
+              { class: 'pdk_dashboard-page__meta-bar__item' },
+              _('No handshake'),
+            ),
+          ]
+        : []),
+    ...(summary.endpoint
+      ? [
+          E(
+            'span',
+            { class: 'pdk_dashboard-page__meta-bar__item' },
+            summary.endpoint,
+          ),
+        ]
+      : []),
+    E(
+      'span',
+      { class: 'pdk_dashboard-page__meta-bar__item' },
+      `RX ${summary.rxText} / TX ${summary.txText}`,
+    ),
+  ]);
 }
 
 export function renderDefaultState({
@@ -325,6 +496,12 @@ export function renderDefaultState({
     return list;
   }
 
+  const selectionBar = renderSelectionStatus(section, onChooseOutbound);
+  const subscriptionBar =
+    subscriptionInfo.length > 0 || section.isSubscription
+      ? renderSubscriptionInfo(subscriptionInfo, section)
+      : null;
+
   return E('div', { class: 'card pdk_dashboard-page__outbound-section' }, [
     // Title with test latency
     E('div', { class: 'pdk_dashboard-page__outbound-section__title-section' }, [
@@ -361,9 +538,9 @@ export function renderDefaultState({
             }),
       ]),
     ]),
-    ...(subscriptionInfo.length > 0
-      ? [renderSubscriptionInfo(subscriptionInfo)]
-      : []),
+    ...(selectionBar ? [selectionBar] : []),
+    ...(section.vpnStatus ? [renderVpnStatusBar(section.vpnStatus)] : []),
+    ...(subscriptionBar ? [subscriptionBar] : []),
     renderOutbounds(section.outbounds, section.code),
     ...(section.subgroups ?? []).map((subgroup) =>
       E('div', { class: 'pdk_dashboard-page__outbound-subgroup' }, [

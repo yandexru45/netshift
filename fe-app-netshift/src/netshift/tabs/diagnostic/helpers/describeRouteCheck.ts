@@ -24,6 +24,10 @@ export function describeRouteCheck(
     lines.push(_('Goes directly, not through any section'));
   }
 
+  if (result.active_node) {
+    lines.push(`${_('Active node')}: ${result.active_node}`);
+  }
+
   if (result.rule_set) {
     lines.push(`${_('Matched list')}: ${result.rule_set}`);
   }
@@ -39,6 +43,36 @@ export function describeRouteCheck(
       );
     } else if (result.dns.server) {
       lines.push(`${_('DNS server')}: ${result.dns.server}`);
+    }
+  }
+
+  if (
+    Array.isArray(result.shadowed_matches) &&
+    result.shadowed_matches.length
+  ) {
+    const shadowed = result.shadowed_matches
+      .filter(
+        (item) =>
+          item &&
+          typeof item === 'object' &&
+          Boolean(item.section || item.via || item.match),
+      )
+      .map((item) => {
+        const target = item.section || item.via || '?';
+        const details = [
+          item.via && item.via !== target ? item.via : '',
+          item.match || '',
+        ].filter(Boolean);
+
+        return details.length > 0
+          ? `${target} (${details.join(', ')})`
+          : target;
+      });
+
+    if (shadowed.length > 0) {
+      lines.push(
+        `${_('Also matched by lower-priority sections')}: ${shadowed.join('; ')}`,
+      );
     }
   }
 

@@ -16,6 +16,9 @@
 // Dashboard content
 "require view.netshift.dashboard as dashboard";
 
+// Embedded Clash Web UI content
+"require view.netshift.webui as webui";
+
 // Local devices content
 "require view.netshift.devices as devices";
 
@@ -97,6 +100,7 @@ const EntryPoint = {
     main.injectGlobalStyles();
     // what the installed core can do, for the validators and the hints
     await main.loadCoreCapabilities();
+    await uci.load("netshift");
 
     const netshiftMap = new form.Map(
       "netshift",
@@ -120,6 +124,22 @@ const EntryPoint = {
 
     // Render dashboard content
     dashboard.createDashboardContent(dashboardSection);
+
+    if (uci.get("netshift", "settings", "enable_yacd") === "1") {
+      // Embedded Clash Web UI tab
+      const webuiSection = netshiftMap.section(
+        form.TypedSection,
+        "webui",
+        _("Web UI"),
+      );
+      webuiSection.anonymous = true;
+      webuiSection.addremove = false;
+      webuiSection.cfgsections = function () {
+        return ["webui"];
+      };
+
+      webui.createWebUIContent(webuiSection);
+    }
 
     // Sections tab
     const sectionsSection = netshiftMap.section(

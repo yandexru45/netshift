@@ -128,6 +128,31 @@ subscription_refresh_info() {
     return 0
 }
 
+# Portable file modification time in epoch seconds (BusyBox OpenWrt ships `date -r`, not `stat`).
+_subinfo_file_mtime() {
+    local path="$1" mtime=""
+    [ -e "$path" ] || {
+        echo 0
+        return 1
+    }
+    mtime="$(date -r "$path" +%s 2> /dev/null)" || mtime=""
+    case "$mtime" in
+    "" | *[!0-9]*)
+        mtime="$(stat -c %Y "$path" 2> /dev/null)" || mtime=""
+        ;;
+    esac
+    case "$mtime" in
+    "" | *[!0-9]*)
+        echo 0
+        return 1
+        ;;
+    *)
+        echo "$mtime"
+        return 0
+        ;;
+    esac
+}
+
 subscription_provider_refresh_due() {
     local section="$1" hash="$2" body="$3" info hours last now
     info="$(get_subscription_info_cache_path "$section" "$hash")"
@@ -139,7 +164,7 @@ subscription_provider_refresh_due() {
     last="$(jq -r '.lastSuccess // 0' "${info%.info.json}.refresh.json" 2>/dev/null)"
     case "$last" in "" | *[!0-9]*) last=0 ;; esac
     if [ "$last" -eq 0 ]; then
-        last="$(stat -c %Y "$body" 2>/dev/null)" || last=0
+        last="$(_subinfo_file_mtime "$body")" || last=0
     fi
     now="$(date +%s)"
     [ "$last" -le 0 ] || [ "$last" -gt "$now" ] || [ "$((now - last))" -ge "$((hours * 3600))" ]
@@ -165,35 +190,77 @@ subscription_record_refresh() {
     return 0
 }
 
-# JSON for the dashboard: {"<section>": [{upload, download, total, expire, title}, ...]},
+# JSON for the dashboard: {"<section>": [{upload, download, total, expire, title, ...}, ...]},
 # one entry per feed of the section. A file that cannot be read is left out; the others stay.
+# When .refresh.json is absent or lacks a valid lastSuccess timestamp, falls back to the cached
+# subscription body's mtime (if present) so the dashboard still shows cache age.
+_subinfo_merge_entry() {
+    local section="$1" info="$2" refresh="$3" body="$4"
+    local mtime=0 next
+
+    if [ -f "$body" ]; then
+        mtime="$(_subinfo_file_mtime "$body")" || mtime=0
+    fi
+    [ -f "$info" ] || info=/dev/null
+    [ -f "$refresh" ] || refresh=/dev/null
+
+    next="$(printf '%s' "$result" | jq -c --arg section "$section" --argjson mtime "$mtime" \
+        --slurpfile info "$info" --slurpfile refresh "$refresh" '
+        .[$section] = ((.[$section] // []) + [
+            (($info[0] // {}) + ($refresh[0] // {}))
+            | if (
+                ((.lastSuccess // 0) | type) != "number"
+                or (.lastSuccess // 0) <= 0
+              ) and (
+                (.refreshState // "") == ""
+                or (.usingCache // false) == true
+                or (has("lastSuccess") | not)
+              ) and ($mtime > 0) then
+                (. + {lastSuccess: $mtime})
+              else . end
+        ])' 2> /dev/null)" || return 0
+    result="$next"
+}
+
 get_subscription_info() {
-    local file name section next info refresh result="{}"
+    local file name section base mtime next result="{}"
 
     [ -d "$SUBSCRIPTION_CACHE_FOLDER" ] || {
         echo "{}"
         return 0
     }
 
-    for file in "$SUBSCRIPTION_CACHE_FOLDER"/*.info.json "$SUBSCRIPTION_CACHE_FOLDER"/*.refresh.json; do
+    for file in "$SUBSCRIPTION_CACHE_FOLDER"/*.info.json; do
         [ -f "$file" ] || continue
         name="${file##*/}"
         section="${name%%.*}"
+        base="${file%.info.json}"
+        _subinfo_merge_entry "$section" "$file" "$base.refresh.json" "$base.json"
+    done
+
+    for file in "$SUBSCRIPTION_CACHE_FOLDER"/*.refresh.json; do
+        [ -f "$file" ] || continue
+        base="${file%.refresh.json}"
+        [ ! -f "$base.info.json" ] || continue
+        name="${file##*/}"
+        section="${name%%.*}"
+        _subinfo_merge_entry "$section" /dev/null "$file" "$base.json"
+    done
+
+    for file in "$SUBSCRIPTION_CACHE_FOLDER"/*.json; do
+        [ -f "$file" ] || continue
         case "$file" in
-        *.info.json)
-            info="$file"
-            refresh="${file%.info.json}.refresh.json"
-            ;;
-        *)
-            info="${file%.refresh.json}.info.json"
-            [ ! -f "$info" ] || continue
-            refresh="$file"
-            ;;
+        *.info.json | *.refresh.json) continue ;;
         esac
-        [ -f "$info" ] || info=/dev/null
-        [ -f "$refresh" ] || refresh=/dev/null
-        next="$(printf '%s' "$result" | jq -c --arg section "$section" --slurpfile info "$info" --slurpfile refresh "$refresh" \
-            '.[$section] = ((.[$section] // []) + [($info[0] // {}) + ($refresh[0] // {})])' 2>/dev/null)" || continue
+        [ -s "$file" ] || continue
+        base="${file%.json}"
+        [ ! -f "$base.info.json" ] && [ ! -f "$base.refresh.json" ] || continue
+        name="${file##*/}"
+        section="${name%%.*}"
+        mtime="$(_subinfo_file_mtime "$file")" || mtime=0
+        [ "$mtime" -gt 0 ] || continue
+        next="$(printf '%s' "$result" | jq -c --arg section "$section" --argjson mtime "$mtime" \
+            '.[$section] = ((.[$section] // []) + [{lastSuccess: $mtime}])' 2> /dev/null)" || continue
         result="$next"
     done
 

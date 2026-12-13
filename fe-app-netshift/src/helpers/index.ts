@@ -31,3 +31,7 @@ export * from './feedList';
 export * from './clientIdentity';
 export * from './incy';
 export * from './serverCheck';
+export * from './dashboardSelection';
+export * from './vpnStatus';
+export * from './sectionSummary';
+export * from './domainConflicts';

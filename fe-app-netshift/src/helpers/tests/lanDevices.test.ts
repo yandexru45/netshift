@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildSourceIpHints,
   deviceMatchesQuery,
   groupDeviceAddresses,
   findStaticLease,
@@ -163,5 +164,53 @@ describe('groupDeviceAddresses', () => {
       ['192.168.1.4', false],
     ]);
     expect(groupDeviceAddresses([])).toEqual([]);
+  });
+});
+
+describe('buildSourceIpHints', () => {
+  it('merges host hints and static leases, filters WAN and link-local IPv6, sorts numerically', () => {
+    const hints = buildSourceIpHints(
+      {
+        'AA:BB:CC:00:00:01': {
+          name: 'laptop',
+          ipaddrs: ['192.168.1.20', '5.23.104.2'],
+          ip6addrs: ['fe80::1', 'fd00::20'],
+        },
+        'AA:BB:CC:00:00:02': {
+          ipaddrs: ['192.168.1.5'],
+        },
+      },
+      {
+        subnets: ['192.168.1.0/24'],
+        staticHosts: [
+          {
+            section: 'h1',
+            macs: ['AA:BB:CC:00:00:02'],
+            ip: '192.168.1.5',
+            name: 'nas',
+          },
+          {
+            section: 'h2',
+            macs: ['AA:BB:CC:00:00:03'],
+            ip: '192.168.1.100',
+            name: 'printer',
+          },
+        ],
+      },
+    );
+
+    expect(hints).toEqual([
+      { ip: '192.168.1.5', label: '192.168.1.5 — nas' },
+      { ip: '192.168.1.20', label: '192.168.1.20 — laptop' },
+      { ip: '192.168.1.100', label: '192.168.1.100 — printer' },
+      { ip: 'fd00::20', label: 'fd00::20 — laptop' },
+    ]);
+  });
+
+  it('handles missing hints gracefully', () => {
+    expect(buildSourceIpHints(null)).toEqual([]);
+    expect(
+      buildSourceIpHints({ 'AA:BB:CC:00:00:01': { ipaddrs: ['192.168.1.9'] } }),
+    ).toEqual([{ ip: '192.168.1.9', label: '192.168.1.9' }]);
   });
 });

@@ -511,6 +511,7 @@ sing_box_cm_patch_dns_route_rule() {
 #   config: string (JSON), sing-box configuration to modify
 #   key: string, the key to set for the reject rule
 #   value: string, JSON value to assign to the key
+#   tag: string, optional service tag for later patching/pruning
 # Outputs:
 #   Writes updated JSON configuration to stdout
 # Example:
@@ -520,16 +521,19 @@ sing_box_cm_add_dns_reject_rule() {
     local config="$1"
     local key="$2"
     local value="$3"
+    local tag="${4:-}"
 
     value=$(_normalize_arg "$value")
 
     echo "$config" | jq \
         --arg key "$key" \
         --argjson value "$value" \
-        '.dns.rules += [{
+        --arg service_tag "$SERVICE_TAG" \
+        --arg tag "$tag" \
+        '.dns.rules += [({
             action: "reject",
             ($key): $value
-        }]'
+        } + (if $tag != "" then {($service_tag): $tag} else {} end))]'
 }
 
 #######################################
@@ -1912,6 +1916,8 @@ sing_box_cm_add_bittorrent_direct_route_rule() {
 #   route_rule_tag: string, tag of the route rule to precede
 #   resolve_rule_tag: string, tag for the new resolve rule
 #   server: string, DNS server tag (optional, default: "dns-server")
+#   inbound: string (optional), inbound tag or JSON array of tags to scope the rule
+#   strategy: string (optional), DNS resolution strategy (e.g. "prefer_ipv6", "prefer_ipv4")
 # Outputs:
 #   Updated JSON config to stdout
 #######################################
@@ -1920,21 +1926,33 @@ sing_box_cm_add_resolve_rule() {
     local route_rule_tag="$2"
     local resolve_rule_tag="$3"
     local server="${4:-dns-server}"
+    local inbound="${5:-}"
+    local strategy="${6:-}"
+
+    if [ -n "$inbound" ]; then
+        inbound=$(_normalize_arg "$inbound")
+    else
+        inbound="null"
+    fi
 
     echo "$config" | jq \
         --arg service_tag "$SERVICE_TAG" \
         --arg route_tag "$route_rule_tag" \
         --arg resolve_tag "$resolve_rule_tag" \
         --arg server "$server" \
+        --argjson inbound "$inbound" \
+        --arg strategy "$strategy" \
         '.route.rules |= [
-            .[] | 
+            .[] |
             if .[$service_tag] == $route_tag then
-                {
+                ({
                     action: "resolve",
                     rule_set: (.rule_set // []),
                     server: $server,
                     ($service_tag): $resolve_tag
-                }, .
+                }
+                + (if $inbound != null then {inbound: $inbound} else {} end)
+                + (if $strategy != "" then {strategy: $strategy} else {} end)), .
             else .
             end
         ]'
@@ -2300,6 +2318,8 @@ sing_box_cm_configure_cache_file() {
 #   external_controller: string, API listening address; Clash API will be disabled if empty
 #   external_ui: string, path to static web resources to serve at http://{{external-controller}}/ui (optional)
 #   secret: string, secret for the RESTful API Authenticate by specifying HTTP header (optional)
+#   external_ui_download_url: string, ZIP URL for external_ui when directory is empty (optional)
+#   external_ui_download_detour: string, outbound tag for downloading external_ui (optional)
 # Outputs:
 #   Writes updated JSON configuration to stdout
 # Example:
@@ -2310,16 +2330,22 @@ sing_box_cm_configure_clash_api() {
     local external_controller="$2"
     local external_ui="$3"
     local secret="$4"
+    local external_ui_download_url="${5:-}"
+    local external_ui_download_detour="${6:-}"
 
     echo "$config" | jq \
         --arg external_controller "$external_controller" \
         --arg external_ui "$external_ui" \
         --arg secret "$secret" \
+        --arg external_ui_download_url "$external_ui_download_url" \
+        --arg external_ui_download_detour "$external_ui_download_detour" \
         '.experimental.clash_api = {
             external_controller: $external_controller,
         }
         + (if $external_ui != "" then { external_ui: $external_ui } else {} end)
-        + (if $secret != "" then { secret: $secret } else {} end)'
+        + (if $secret != "" then { secret: $secret } else {} end)
+        + (if ($external_ui != "" and $external_ui_download_url != "") then { external_ui_download_url: $external_ui_download_url } else {} end)
+        + (if ($external_ui != "" and $external_ui_download_detour != "") then { external_ui_download_detour: $external_ui_download_detour } else {} end)'
 }
 
 #######################################
@@ -2391,6 +2417,8 @@ _normalize_arg() {
 #   before_tag: string, service tag of the route rule to precede
 #   resolve_rule_tag: string, service tag of the new resolve rule
 #   server: string, DNS server tag the domains are resolved through
+#   inbound: string (optional), inbound tag or JSON array of tags to scope the rule
+#   strategy: string (optional), DNS resolution strategy (e.g. "prefer_ipv6", "prefer_ipv4")
 # Outputs:
 #   Updated JSON config to stdout
 #######################################
@@ -2399,16 +2427,32 @@ sing_box_cm_add_resolve_rule_before() {
     local before_tag="$2"
     local resolve_rule_tag="$3"
     local server="$4"
+    local inbound="${5:-}"
+    local strategy="${6:-}"
+
+    if [ -n "$inbound" ]; then
+        inbound=$(_normalize_arg "$inbound")
+    else
+        inbound="null"
+    fi
 
     echo "$config" | jq \
         --arg service_tag "$SERVICE_TAG" \
         --arg before "$before_tag" \
         --arg resolve_tag "$resolve_rule_tag" \
         --arg server "$server" \
+        --argjson inbound "$inbound" \
+        --arg strategy "$strategy" \
         '.route.rules |= [
             .[] |
             if .[$service_tag] == $before then
-                { action: "resolve", server: $server, ($service_tag): $resolve_tag }, .
+                ({
+                    action: "resolve",
+                    server: $server,
+                    ($service_tag): $resolve_tag
+                }
+                + (if $inbound != null then {inbound: $inbound} else {} end)
+                + (if $strategy != "" then {strategy: $strategy} else {} end)), .
             else .
             end
         ]'

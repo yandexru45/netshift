@@ -459,6 +459,10 @@ SB_DOH_BLOCK_RULE_TAG="doh-block-rule-tag"
 SB_BITTORRENT_DIRECT_RULE_TAG="bittorrent-direct-rule-tag"
 # Experimental
 SB_CLASH_API_CONTROLLER_PORT=9090
+CLASH_UI_PRESET_YACD_URL="https://github.com/MetaCubeX/Yacd-meta/archive/refs/heads/gh-pages.zip"
+CLASH_UI_PRESET_METACUBEXD_URL="https://github.com/MetaCubeX/metacubexd/archive/refs/heads/gh-pages.zip"
+CLASH_UI_PRESET_MIBOARD_URL="https://github.com/blagodaren/miboard/releases/latest/download/dist.zip"
+CLASH_UI_DEFAULT_WORKDIR="/usr/share/sing-box"
 
 ## DoH blocking
 DOH_BLOCK_IPV4_CIDRS="1.1.1.1/32 1.0.0.1/32 8.8.8.8/32 8.8.4.4/32 9.9.9.9/32 9.9.9.11/32 149.112.112.112/32 208.67.222.222/32 208.67.220.220/32 94.140.14.14/32 94.140.15.15/32 77.88.8.8/32 77.88.8.1/32"

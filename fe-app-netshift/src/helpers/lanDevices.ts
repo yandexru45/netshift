@@ -179,3 +179,94 @@ export function deviceMatchesQuery(
 export function isValidMac(value: string): boolean {
   return /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(value);
 }
+
+export interface HostHintEntry {
+  name?: string;
+  ipaddrs?: string[];
+  ip6addrs?: string[];
+}
+
+export interface SourceIpHint {
+  ip: string;
+  label: string;
+}
+
+// Builds autocomplete options ("IP — hostname") for route-check source device input
+// from luci-rpc.getHostHints + static DHCP leases in get_lan_info.
+export function buildSourceIpHints(
+  hostHints: Record<string, HostHintEntry> | null | undefined,
+  lanInfo: LanInfo = EMPTY_LAN_INFO,
+): SourceIpHint[] {
+  const byIp = new Map<string, string>();
+  const record = (ip: string, name: string) => {
+    const existing = byIp.get(ip);
+
+    if (existing === undefined || (!existing && name)) {
+      byIp.set(ip, name);
+    }
+  };
+
+  if (hostHints && typeof hostHints === 'object' && !Array.isArray(hostHints)) {
+    for (const [mac, entry] of Object.entries(hostHints)) {
+      if (!entry || typeof entry !== 'object') {
+        continue;
+      }
+
+      const lease = findStaticLease(lanInfo, mac);
+      const name =
+        (typeof entry.name === 'string' ? entry.name.trim() : '') ||
+        lease?.name ||
+        '';
+
+      if (Array.isArray(entry.ipaddrs)) {
+        for (const rawIp of entry.ipaddrs) {
+          const ip = typeof rawIp === 'string' ? rawIp.trim() : '';
+
+          if (ip && isLanIpv4(ip, lanInfo.subnets)) {
+            record(ip, name);
+          }
+        }
+      }
+
+      if (Array.isArray(entry.ip6addrs)) {
+        for (const rawIp6 of entry.ip6addrs) {
+          const ip6 = typeof rawIp6 === 'string' ? rawIp6.trim() : '';
+
+          if (ip6 && !ip6.toLowerCase().startsWith('fe80:')) {
+            record(ip6, name);
+          }
+        }
+      }
+    }
+  }
+
+  for (const lease of lanInfo.staticHosts) {
+    const ip = lease.ip.trim();
+
+    if (ip) {
+      record(ip, lease.name.trim());
+    }
+  }
+
+  return [...byIp.entries()]
+    .sort(([ipA], [ipB]) => {
+      const numA = ipv4ToNumber(ipA);
+      const numB = ipv4ToNumber(ipB);
+
+      if (numA !== null && numB !== null) {
+        return numA - numB;
+      }
+      if (numA !== null) {
+        return -1;
+      }
+      if (numB !== null) {
+        return 1;
+      }
+
+      return ipA.localeCompare(ipB);
+    })
+    .map(([ip, name]) => ({
+      ip,
+      label: name && name !== ip ? `${ip} — ${name}` : ip,
+    }));
+}

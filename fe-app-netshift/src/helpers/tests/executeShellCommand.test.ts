@@ -39,7 +39,19 @@ describe('executeShellCommand', () => {
     });
     await executeShellCommand({
       command: '/usr/bin/netshift',
+      args: ['clash_api', 'ui_status'],
+    });
+    await executeShellCommand({
+      command: '/usr/bin/netshift',
       args: ['clash_api', 'set_group_proxy', 'g', 'p'],
+    });
+    await executeShellCommand({
+      command: '/usr/bin/netshift',
+      args: ['get_vpn_status'],
+    });
+    await executeShellCommand({
+      command: '/usr/bin/netshift',
+      args: ['clash_api', 'upgrade_ui'],
     });
     expect(exec).toHaveBeenNthCalledWith(1, '/usr/bin/netshift-read', [
       'get_status',
@@ -48,11 +60,22 @@ describe('executeShellCommand', () => {
       'clash_api',
       'get_proxies',
     ]);
-    expect(exec).toHaveBeenNthCalledWith(3, '/usr/bin/netshift', [
+    expect(exec).toHaveBeenNthCalledWith(3, '/usr/bin/netshift-read', [
+      'clash_api',
+      'ui_status',
+    ]);
+    expect(exec).toHaveBeenNthCalledWith(4, '/usr/bin/netshift', [
       'clash_api',
       'set_group_proxy',
       'g',
       'p',
+    ]);
+    expect(exec).toHaveBeenNthCalledWith(5, '/usr/bin/netshift-read', [
+      'get_vpn_status',
+    ]);
+    expect(exec).toHaveBeenNthCalledWith(6, '/usr/bin/netshift', [
+      'clash_api',
+      'upgrade_ui',
     ]);
   });
 

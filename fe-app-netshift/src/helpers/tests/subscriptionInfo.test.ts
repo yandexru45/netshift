@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   describeSubscriptionInfo,
+  formatRelativeAge,
+  formatSubscriptionSchedule,
+  isSubscriptionStale,
   parseSubscriptionInfo,
   subscriptionInfoOf,
+  subscriptionIntervalSeconds,
   type SubscriptionInfo,
 } from '../subscriptionInfo';
 
@@ -125,5 +129,57 @@ describe('subscriptionInfoOf', () => {
 
   it('gives an empty list for a section without info', () => {
     expect(subscriptionInfoOf({}, { displayName: 'other' })).toEqual([]);
+  });
+});
+
+describe('subscription schedule, relative age and staleness', () => {
+  it('parses lastRefresh fallback and lastSuccess without refreshState plus updateHours', () => {
+    const parsed = parseSubscriptionInfo({
+      main: [{ total: 10, lastRefresh: NOW - 7200, updateHours: 6 }],
+    });
+
+    expect(parsed.main[0].lastSuccess).toBe(NOW - 7200);
+    expect(parsed.main[0].updateHours).toBe(6);
+  });
+
+  it('resolves UCI interval durations and provider updateHours', () => {
+    expect(subscriptionIntervalSeconds('30m')).toBe(1800);
+    expect(subscriptionIntervalSeconds('1h')).toBe(3600);
+    expect(subscriptionIntervalSeconds('3h')).toBe(10800);
+    expect(subscriptionIntervalSeconds('6h')).toBe(21600);
+    expect(subscriptionIntervalSeconds('12h')).toBe(43200);
+    expect(subscriptionIntervalSeconds('1d')).toBe(86400);
+    expect(subscriptionIntervalSeconds('provider', 12)).toBe(43200);
+    expect(subscriptionIntervalSeconds('provider', null)).toBe(86400);
+    expect(subscriptionIntervalSeconds('unknown')).toBeNull();
+  });
+
+  it('formats subscription schedule labels including daily time', () => {
+    expect(formatSubscriptionSchedule('30m')).toBe('Every 30 minutes');
+    expect(formatSubscriptionSchedule('1h')).toBe('Every hour');
+    expect(formatSubscriptionSchedule('1d', '09:52')).toBe('Every day (09:52)');
+    expect(formatSubscriptionSchedule('1d')).toBe('Every day');
+    expect(formatSubscriptionSchedule('provider', undefined, 6)).toBe(
+      'Provider (6h)',
+    );
+    expect(formatSubscriptionSchedule('provider')).toBe('Provider (24h)');
+  });
+
+  it('formats relative ages and detects stale caches (> 2 * interval)', () => {
+    expect(formatRelativeAge(NOW - 30, NOW)).toBe('just now');
+    expect(formatRelativeAge(NOW - 900, NOW)).toBe('15m ago');
+    expect(formatRelativeAge(NOW - 7200, NOW)).toBe('2h ago');
+    expect(formatRelativeAge(NOW - 3 * 86400, NOW)).toBe('3d ago');
+    expect(formatRelativeAge(0, NOW)).toBeNull();
+    expect(formatRelativeAge(NOW + 100, NOW)).toBeNull();
+
+    // Exact boundary (2 * 1h = 7200s) is not stale; 7201s is stale.
+    expect(isSubscriptionStale(NOW - 7200, '1h', NOW)).toBe(false);
+    expect(isSubscriptionStale(NOW - 7201, '1h', NOW)).toBe(true);
+    expect(isSubscriptionStale(NOW - 3601, '30m', NOW)).toBe(true);
+    expect(isSubscriptionStale(NOW - 24 * 3600 - 1, 'provider', NOW, 12)).toBe(
+      true,
+    );
+    expect(isSubscriptionStale(undefined, '1h', NOW)).toBe(false);
   });
 });

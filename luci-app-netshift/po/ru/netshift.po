@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: NETSHIFT\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 11:35+0300\n"
-"PO-Revision-Date: 2026-12-12 11:35+0300\n"
+"POT-Creation-Date: 2026-12-13 14:07+0300\n"
+"PO-Revision-Date: 2026-12-13 14:07+0300\n"
 "Last-Translator: review\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -17,11 +17,44 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
 
+msgid "… and %s more"
+msgstr "… и ещё %s"
+
+msgid "'%s' is also listed in section '%s'"
+msgstr "«%s» также указан в секции «%s»"
+
+msgid "'%s' is covered by '%s' in section '%s'"
+msgstr "«%s» перекрывается доменом «%s» в секции «%s»"
+
+msgid "'%s' is listed more than once in this section"
+msgstr "«%s» указан в этой секции несколько раз"
+
+msgid "'%s' is redundant because '%s' already covers it"
+msgstr "«%s» избыточен, так как «%s» уже покрывает его"
+
+msgid "'%s' is shadowed by section '%s' (FakeIP takes it first, so this DNS section never resolves it)"
+msgstr "«%s» перекрывается секцией «%s» (FakeIP срабатывает первым, поэтому эта DNS-секция его не разрешит)"
+
+msgid "'%s' shadows DNS section '%s' (FakeIP takes it first, so the DNS section never resolves it)"
+msgstr "«%s» перекрывает DNS-секцию «%s» (FakeIP срабатывает первым, поэтому DNS-секция его не разрешит)"
+
 msgid "(disabled)"
 msgstr "(отключено)"
 
 msgid "%d servers cannot be used by this core whatever the filters say."
 msgstr "Серверов, которые это ядро не может использовать при любых фильтрах: %d."
+
+msgid "%sd ago"
+msgstr "%s дн. назад"
+
+msgid "%sh ago"
+msgstr "%s ч назад"
+
+msgid "%sm ago"
+msgstr "%s мин назад"
+
+msgid "%ss ago"
+msgstr "%s с назад"
 
 msgid "✔ Enabled"
 msgstr "✔ Включено"
@@ -74,6 +107,9 @@ msgstr "Активный"
 msgid "Active Connections"
 msgstr "Активные соединения"
 
+msgid "Active node"
+msgstr "Активный узел"
+
 msgid "Add a DNS server above first"
 msgstr "Сначала добавьте DNS-сервер выше"
 
@@ -125,11 +161,17 @@ msgstr "Весь QUIC (UDP/443)"
 msgid "All subscriptions updated"
 msgstr "Все подписки обновлены"
 
+msgid "Allow everywhere"
+msgstr "Разрешить везде"
+
 msgid "Allow insecure TLS for subscription fetch"
 msgstr "Разрешить небезопасный TLS при загрузке подписки"
 
 msgid "Allows access to YACD from the WAN. Make sure to open the appropriate port in your firewall."
 msgstr "Обеспечивает доступ к YACD из WAN. Убедитесь, что в брандмауэре открыт соответствующий порт."
+
+msgid "Also matched by lower-priority sections"
+msgstr "Также совпадает с секциями ниже по приоритету"
 
 msgid "And more errors"
 msgstr "И ещё ошибок"
@@ -167,6 +209,21 @@ msgstr "Необходимо указать хотя бы одну действ�
 msgid "Auto"
 msgstr "Авто"
 
+msgid "Auto (fastest)"
+msgstr "Авто (самый быстрый)"
+
+msgid "Auto (fastest) · tolerance %s ms"
+msgstr "Авто (самый быстрый) · допуск %s мс"
+
+msgid "Auto (fastest): %s · tolerance %s ms"
+msgstr "Авто (самый быстрый): %s · допуск %s мс"
+
+msgid "Auto (stable)"
+msgstr "Авто (стабильный)"
+
+msgid "Auto (stable): %s"
+msgstr "Авто (стабильный): %s"
+
 msgid "Automatic (first working)"
 msgstr "Автоматически (первый рабочий)"
 
@@ -187,6 +244,9 @@ msgstr "Публичные BitTorrent-трекеры (sing-geosite, для се�
 
 msgid "Block"
 msgstr "Блокировка"
+
+msgid "Block (default)"
+msgstr "Блокировать (по умолчанию)"
 
 msgid "Block direct connections to known public DoH servers (Cloudflare, Google, Quad9, OpenDNS, AdGuard, Yandex) so apps cannot bypass router DNS filtering."
 msgstr "Блокировать прямые подключения к известным публичным DoH-серверам (Cloudflare, Google, Quad9, OpenDNS, AdGuard, Yandex), чтобы приложения не могли обойти DNS-фильтрацию роутера."
@@ -284,6 +344,9 @@ msgstr "Проверить сервер"
 msgid "Check update"
 msgstr "Проверить обновление"
 
+msgid "Checking service status..."
+msgstr "Проверка состояния службы..."
+
 msgid "Checking, please wait"
 msgstr "Проверяем, пожалуйста подождите"
 
@@ -310,6 +373,9 @@ msgstr "Выберите, как обрабатывается трафик ус�
 
 msgid "CIDR must be between 0 and 32"
 msgstr "CIDR должен быть между 0 и 32"
+
+msgid "Clash dashboard downloaded and served by sing-box."
+msgstr "Панель управления Clash, загружаемая и обслуживаемая sing-box."
 
 msgid "Clear subscription cache"
 msgstr "Очистить кеш подписок"
@@ -353,6 +419,9 @@ msgstr "common.dot.dns.yandex.net (Yandex DoT)"
 msgid "Community Lists"
 msgstr "Списки сообщества"
 
+msgid "Community lists: %s"
+msgstr "Списки сообщества: %s"
+
 msgid "Component Manager"
 msgstr "Менеджер компонентов"
 
@@ -389,6 +458,9 @@ msgstr "URL подключения"
 msgid "Connections"
 msgstr "Соединения"
 
+msgid "Controls how sing-box handles DNS HTTPS (TYPE 65) records used for ECH and HTTP/3 hints. Blocking is the default because HTTPS records can leak real IP hints or trigger QUIC stalls on FakeIP domains. 'Direct domains only' allows ECH safely on direct domains while still blocking TYPE 65 for proxied domains."
+msgstr "Управляет обработкой DNS-записей HTTPS (TYPE 65), используемых для ECH и подсказок HTTP/3. Блокировка выбрана по умолчанию, так как записи HTTPS могут раскрывать реальные IP-адреса или вызывать зависания QUIC на доменах с FakeIP. Режим «Только для прямых доменов» безопасно включает ECH для прямых сайтов, сохраняя блокировку TYPE 65 для проксируемых доменов."
+
 msgid "Copied"
 msgstr "Скопировано"
 
@@ -422,11 +494,26 @@ msgstr "Лечение: нарезать TLS-приветствие на TCP-с�
 msgid "Currently unavailable"
 msgstr "Временно недоступно"
 
+msgid "Custom DNS (%s)"
+msgstr "Свой DNS (%s)"
+
+msgid "Custom DNS: %s"
+msgstr "Свой DNS: %s"
+
 msgid "Custom domains"
 msgstr "Свои домены"
 
 msgid "Custom subnets"
 msgstr "Свои подсети"
+
+msgid "Custom UI"
+msgstr "Свой интерфейс"
+
+msgid "Custom Web UI ZIP URL"
+msgstr "URL ZIP-архива своего веб-интерфейса"
+
+msgid "Custom ZIP URL"
+msgstr "Свой URL ZIP-архива"
 
 msgid "d"
 msgstr "д"
@@ -496,6 +583,12 @@ msgstr "Напрямую (исключено из маршрутизации)"
 
 msgid "Direct (no chaining)"
 msgstr "Напрямую (без цепочки)"
+
+msgid "Direct domains only (ECH)"
+msgstr "Только прямые домены (ECH)"
+
+msgid "Direct HTTP(S) URL to a Clash Web UI .zip archive."
+msgstr "Прямая ссылка HTTP(S) на .zip-архив веб-интерфейса Clash."
 
 msgid "Directly"
 msgstr "Напрямую"
@@ -593,8 +686,17 @@ msgstr "Не паникуйте, всё можно исправить, прос�
 msgid "Domain and subnet lists that decide which traffic uses this section"
 msgstr "Списки доменов и подсетей, определяющие, какой трафик идёт через эту секцию"
 
+msgid "Domain conflicts and redundancies (%s)"
+msgstr "Конфликты и дубли доменов (%s)"
+
+msgid "Domain lists: %s"
+msgstr "Списки доменов: %s"
+
 msgid "Domain Resolver"
 msgstr "Резолвер доменов"
+
+msgid "Domains: %s"
+msgstr "Доменов: %s"
 
 msgid "Dont Touch My DHCP!"
 msgstr "Dont Touch My DHCP!"
@@ -622,6 +724,9 @@ msgstr "Загрузка всех списков через указанный �
 
 msgid "Downloading the list..."
 msgstr "Скачиваем список..."
+
+msgid "Downloading Web UI files..."
+msgstr "Загрузка файлов веб-интерфейса..."
 
 msgid "Drop servers that connect this way."
 msgstr "Убрать серверы, подключающиеся так."
@@ -680,6 +785,9 @@ msgstr "Включить YACD"
 msgid "Enable YACD WAN Access"
 msgstr "Включить доступ YACD WAN"
 
+msgid "Enables Clash Web UI in the Web UI tab and on port 9090:"
+msgstr "Включает веб-интерфейс Clash на вкладке «Веб-интерфейс» и на порту 9090:"
+
 msgid "Enter a different section name"
 msgstr "Укажите имя другой секции"
 
@@ -694,6 +802,9 @@ msgstr "Введите имя пользователя"
 
 msgid "Enter a valid domain name (for example, youtube.com)."
 msgstr "Введите корректное доменное имя (например, youtube.com)."
+
+msgid "Enter a ZIP URL"
+msgstr "Введите URL ZIP-архива"
 
 msgid "Enter complete outbound configuration in JSON format"
 msgstr "Введите полную конфигурацию исходящего соединения в формате JSON"
@@ -788,6 +899,9 @@ msgstr "Исключить серверы по транспорту"
 msgid "Exclusion"
 msgstr "Исключение"
 
+msgid "Exit fullscreen"
+msgstr "Выйти из полноэкранного режима"
+
 msgid "Expired"
 msgstr "Истекла"
 
@@ -824,6 +938,15 @@ msgstr "Не удалось обновить подписку"
 msgid "Failed to update subscriptions"
 msgstr "Не удалось обновить подписки"
 
+msgid "Failed to update Web UI"
+msgstr "Не удалось обновить веб-интерфейс"
+
+msgid "Failover direct"
+msgstr "Резервный прямой выход"
+
+msgid "Failover: Direct — servers unavailable"
+msgstr "Резерв: напрямую — серверы недоступны"
+
 msgid "FakeIP (same route as IPv4)"
 msgstr "FakeIP (тот же маршрут, что у IPv4)"
 
@@ -851,6 +974,9 @@ msgstr "Предпросмотр фильтров"
 msgid "First server only"
 msgstr "Только первый сервер"
 
+msgid "Flash storage (persists after reboot)"
+msgstr "Флеш-память (сохраняется после перезагрузки)"
+
 msgid "Flow offloading is enabled"
 msgstr "Включён Flow Offloading"
 
@@ -875,6 +1001,9 @@ msgstr "с роутера"
 msgid "From the update source chosen above."
 msgstr "Из источника обновлений, выбранного выше."
 
+msgid "Fullscreen"
+msgstr "На весь экран"
+
 msgid "Fully Routed IPs"
 msgstr "Полностью маршрутизированные IP-адреса"
 
@@ -893,6 +1022,9 @@ msgstr "Зеркала GitHub для загрузок"
 msgid "Global check"
 msgstr "Глобальная проверка"
 
+msgid "Global proxy"
+msgstr "Глобальный прокси"
+
 msgid "Global Proxy"
 msgstr "Глобальный прокси"
 
@@ -910,6 +1042,9 @@ msgstr "Группировать прокси из подписки в груп�
 
 msgid "h"
 msgstr "ч"
+
+msgid "Handshake: %s"
+msgstr "Рукопожатие: %s"
 
 msgid "HH:MM, router time. Every 12 hours: at this time and twelve hours later."
 msgstr "ЧЧ:ММ по времени роутера. «Каждые 12 часов»: в это время и через двенадцать часов."
@@ -931,6 +1066,9 @@ msgstr "Как серверы списка используются вместе
 
 msgid "HTTP error"
 msgstr "Ошибка HTTP"
+
+msgid "HTTPS DNS queries (TYPE 65 / ECH)"
+msgstr "DNS-запросы HTTPS (TYPE 65 / ECH)"
 
 msgid "HWID"
 msgstr "HWID"
@@ -1196,6 +1334,9 @@ msgstr "IPv6-трафик идёт мимо туннеля: включите IPv
 msgid "Issues detected"
 msgstr "Обнаружены проблемы"
 
+msgid "just now"
+msgstr "только что"
+
 msgid "Keep only servers that connect this way."
 msgstr "Оставить только серверы, подключающиеся так."
 
@@ -1274,6 +1415,9 @@ msgstr "Локальные списки подсетей"
 msgid "Log Level"
 msgstr "Уровень логов"
 
+msgid "LuCI is open over HTTPS, so your browser blocks embedding the HTTP Web UI (:9090). Open it in a new tab instead."
+msgstr "LuCI открыт по HTTPS, поэтому браузер блокирует встраивание HTTP-версии веб-интерфейса (:9090). Откройте его в новой вкладке."
+
 msgid "MAC address"
 msgstr "MAC-адрес"
 
@@ -1289,6 +1433,18 @@ msgstr "Основной DNS через outbound"
 msgid "Makes a copy of the section with all its settings under a new name. The copy is switched off and has no Mixed Proxy, so nothing changes until you review and enable it. The copy is saved at once; Save and apply puts it into effect."
 msgstr "Создаёт копию секции со всеми настройками под новым именем. Копия выключена и без Mixed Proxy, поэтому ничего не изменится, пока вы её не проверите и не включите. Копия сохраняется сразу, а «Сохранить и применить» вводит её в действие."
 
+msgid "Manual selection"
+msgstr "Ручной выбор"
+
+msgid "Manual selection (%s%s ms vs auto)"
+msgstr "Ручной выбор (%s%s мс от авто)"
+
+msgid "Manual selection: %s"
+msgstr "Ручной выбор: %s"
+
+msgid "Manual selection: %s (%s%s ms vs auto)"
+msgstr "Ручной выбор: %s (%s%s мс от авто)"
+
 msgid "Match this section’s domain and subnet lists only for these client IPs or subnets"
 msgstr "Применять списки доменов и подсетей секции только к указанным IP-адресам или подсетям клиентов"
 
@@ -1301,8 +1457,17 @@ msgstr "Не входит ни в один список, идёт через с�
 msgid "Memory Usage"
 msgstr "Использование памяти"
 
+msgid "MetaCubeXD (Recommended)"
+msgstr "MetaCubeXD (рекомендуется)"
+
+msgid "MIBoard (Experimental)"
+msgstr "MIBoard (экспериментальный)"
+
 msgid "min"
 msgstr "мин"
+
+msgid "Mixed proxy :%s"
+msgstr "Mixed-прокси :%s"
 
 msgid "Mixed proxy and DNS resolution tuning"
 msgstr "Настройка смешанного прокси и разрешения DNS"
@@ -1399,6 +1564,9 @@ msgstr "Без слоя шифрования"
 
 msgid "No generated sing-box configuration"
 msgstr "Нет сгенерированной конфигурации sing-box"
+
+msgid "No handshake"
+msgstr "Нет рукопожатия"
 
 msgid "No other marking rules found"
 msgstr "Другие правила маркировки не найдены"
@@ -1502,6 +1670,9 @@ msgstr "Только эти TCP-порты идут в туннель"
 msgid "Only these UDP ports take the tunnel"
 msgstr "Только эти UDP-порты идут в туннель"
 
+msgid "Open in new tab"
+msgstr "Открыть в новой вкладке"
+
 msgid "Open Sections"
 msgstr "Открыть секции"
 
@@ -1589,6 +1760,15 @@ msgstr "Готовлю отчёт..."
 msgid "Preview NetShift changes"
 msgstr "Предпросмотр изменений NetShift"
 
+msgid "Priority"
+msgstr "Приоритет"
+
+msgid "Priority mode (list order)"
+msgstr "Режим приоритета (по порядку списка)"
+
+msgid "Priority mode (list order): %s"
+msgstr "Режим приоритета (по порядку списка): %s"
+
 msgid "Priority: next server if the previous one fails"
 msgstr "Приоритет: следующий сервер, если предыдущий не отвечает"
 
@@ -1601,8 +1781,26 @@ msgstr "Протокол собственного DNS-сервера этой с
 msgid "Protocol toggles, file paths and logging. Block DoH only after switching upstream DNS to UDP or DoT."
 msgstr "Переключатели протоколов, пути к файлам и журналирование. Включайте блокировку DoH только после переключения вышестоящего DNS на UDP или DoT."
 
+msgid "Provider (%sh)"
+msgstr "От провайдера (%s ч)"
+
 msgid "Proxy"
 msgstr "Прокси"
+
+msgid "Proxy · Outbound"
+msgstr "Прокси · Outbound"
+
+msgid "Proxy · Selector"
+msgstr "Прокси · Селектор"
+
+msgid "Proxy · Subscription"
+msgstr "Прокси · Подписка"
+
+msgid "Proxy · URL"
+msgstr "Прокси · URL"
+
+msgid "Proxy · URLTest"
+msgstr "Прокси · URLTest"
 
 msgid "Proxy and VPN send the traffic of the lists through a tunnel, Block drops it, Exclusion sends it out directly, DNS answers the domains of the lists from its own DNS server."
 msgstr "Прокси и VPN отправляют трафик списков через туннель, Блокировка отбрасывает его, Исключение отправляет напрямую, DNS отвечает на домены списков своим DNS-сервером."
@@ -1615,6 +1813,9 @@ msgstr "Прокси-трафик не маршрутизируется чере
 
 msgid "Proxy traffic is routed via FakeIP"
 msgstr "Прокси-трафик направляется через FakeIP"
+
+msgid "RAM (/tmp, re-downloads after reboot)"
+msgstr "ОЗУ (/tmp, загружается заново после перезагрузки)"
 
 msgid "Read it before you send it: servers are shown as host-N and links, passwords and lists are hidden, but check that nothing of yours is left."
 msgstr "Прочитайте перед отправкой: серверы показаны как host-N, ссылки, пароли и списки скрыты, но проверьте, не осталось ли что-то ваше."
@@ -1645,6 +1846,9 @@ msgstr "Освободить"
 
 msgid "Release the static lease of this device? It will get an address from the pool."
 msgstr "Освободить статическую аренду устройства? Оно получит адрес из общего пула."
+
+msgid "Reload"
+msgstr "Перезагрузить"
 
 msgid "Remote Domain Lists"
 msgstr "Внешние списки доменов"
@@ -1684,6 +1888,12 @@ msgstr "Восстановлено, перезапускаю службу..."
 
 msgid "Restored. Reload the page to see the settings."
 msgstr "Восстановлено. Перезагрузите страницу, чтобы увидеть настройки."
+
+msgid "Retry"
+msgstr "Повторить"
+
+msgid "Return to auto"
+msgstr "Вернуться в авто"
 
 msgid "Reuse subscription from section"
 msgstr "Использовать подписку из секции"
@@ -1753,6 +1963,9 @@ msgstr "Сохранён перед режимом паники"
 
 msgid "Saved by hand"
 msgstr "Сохранён вручную"
+
+msgid "Schedule"
+msgstr "Расписание"
 
 msgid "scheme://host[:port][/path], then Enter"
 msgstr "схема://хост[:порт][/путь], затем Enter"
@@ -1910,6 +2123,9 @@ msgstr "Ядро sing-box изменено, версия:"
 msgid "Sing-box installed"
 msgstr "Sing-box установлен"
 
+msgid "sing-box is not running. Start the service to open the Web UI."
+msgstr "sing-box не запущен. Запустите службу, чтобы открыть веб-интерфейс."
+
 msgid "Sing-box listening ports"
 msgstr "Sing-box слушает порты"
 
@@ -1967,6 +2183,9 @@ msgstr "Укажите путь к файлу списка, расположен
 msgid "Spread out checks and subscription updates"
 msgstr "Разнести проверки и обновления подписок"
 
+msgid "Stale"
+msgstr "Устарела"
+
 msgid "Start NetShift"
 msgstr "Запустить NetShift"
 
@@ -1982,11 +2201,20 @@ msgstr "Остановить NetShift"
 msgid "stopped answering, the automatic choice is on again"
 msgstr "перестал отвечать, снова включён автоматический выбор"
 
+msgid "Subnet lists: %s"
+msgstr "Списки подсетей: %s"
+
+msgid "Subnets: %s"
+msgstr "Подсетей: %s"
+
 msgid "Subscription"
 msgstr "Подписка"
 
 msgid "Subscription cache cleared and re-downloaded"
 msgstr "Кеш подписок очищен и загружен заново"
+
+msgid "Subscription cache is older than twice the configured update interval"
+msgstr "Кэш подписки старше двойного интервала обновления"
 
 msgid "Subscription feeds, server filters and URLTest tuning"
 msgstr "Источники подписок, фильтры серверов и настройка URLTest"
@@ -2348,8 +2576,14 @@ msgstr "Обновлять sing-box"
 msgid "Update time"
 msgstr "Время обновления"
 
+msgid "Update UI"
+msgstr "Обновить интерфейс"
+
 msgid "updated"
 msgstr "обновлён"
+
+msgid "Updated %s"
+msgstr "Обновлено %s"
 
 msgid "Updated: %s"
 msgstr "Обновлено: %s"
@@ -2450,6 +2684,9 @@ msgstr "Ошибки валидации:"
 msgid "Version"
 msgstr "Версия"
 
+msgid "via %s"
+msgstr "через %s"
+
 msgid "via the tunnel"
 msgstr "через туннель"
 
@@ -2477,6 +2714,18 @@ msgstr "Предупреждение: %s нельзя использовать �
 msgid "Warning: Russia inside can only be used with %s. %s already in Russia inside and have been removed from selection."
 msgstr "Предупреждение: Russia inside может быть использован только с %s. %s уже есть в Russia inside и будет удален из выбранных."
 
+msgid "Web UI"
+msgstr "Веб-интерфейс"
+
+msgid "Web UI files have not been downloaded yet. Check internet/proxy settings or Diagnostics logs, then retry or update the UI."
+msgstr "Файлы веб-интерфейса ещё не загружены. Проверьте настройки интернета/прокси или журнал диагностики, затем повторите попытку или обновите интерфейс."
+
+msgid "Web UI Storage"
+msgstr "Хранилище веб-интерфейса"
+
+msgid "Web UI updated successfully"
+msgstr "Веб-интерфейс успешно обновлён"
+
 msgid "What is new in this build"
 msgstr "Что нового в этой сборке"
 
@@ -2494,6 +2743,9 @@ msgstr "Если задано, TCP-трафик на все остальные �
 
 msgid "When set, UDP traffic to every other port goes directly. For example 443 leaves only QUIC to the tunnel. A port in the list above still goes directly."
 msgstr "Если задано, UDP-трафик на все остальные порты идёт напрямую. Например, 443 оставляет в туннеле только QUIC. Порт из списка выше всё равно идёт напрямую."
+
+msgid "Where sing-box stores the downloaded Web UI files."
+msgstr "Где sing-box хранит загруженные файлы веб-интерфейса."
 
 msgid "Where the NetShift updates (the Components manager and the notice on the dashboard) come from. Each repository offers its latest release (the one GitHub shows as latest; a release marked as a pre-release is never offered), even when its version is lower than the installed one: after switching the source, press Check update in the Components manager to see what is offered and what is new in it. The builds of the fork are ordinary releases and are offered like any other."
 msgstr "Откуда приходят обновления NetShift (менеджер компонентов и уведомление на дашборде). Каждый репозиторий предлагает свой последний релиз (тот, что GitHub показывает как последний; релиз, помеченный как пред-релиз, не предлагается никогда), даже если его версия ниже установленной: после переключения источника нажмите «Проверить обновление» в менеджере компонентов, чтобы увидеть, что предлагается и что в нём нового. Сборки форка - обычные релизы и предлагаются как любые другие."
@@ -2524,6 +2776,9 @@ msgstr "Xray JSON (Happ)"
 
 msgid "YACD Secret Key"
 msgstr "Секретный ключ YACD"
+
+msgid "YACD-meta (Classic)"
+msgstr "YACD-meta (классический)"
 
 msgid "yandexru45/netshift (developer, stable releases)"
 msgstr "yandexru45/netshift (разработчик, стабильные релизы)"

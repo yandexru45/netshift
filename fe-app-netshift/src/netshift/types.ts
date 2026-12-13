@@ -72,6 +72,7 @@ export namespace NetShift {
     DNS_BENCHMARK = 'dns_benchmark',
     GET_COMMUNITY_CATALOG = 'get_community_catalog',
     GET_SUBSCRIPTION_INFO = 'get_subscription_info',
+    GET_VPN_STATUS = 'get_vpn_status',
     CHECK_NFT_RULES = 'check_nft_rules',
     GET_STATUS = 'get_status',
     CHECK_SING_BOX = 'check_sing_box',
@@ -98,6 +99,14 @@ export namespace NetShift {
     GET_CONNECTIONS = 'get_connections',
     CLOSE_CONNECTION = 'close_connection',
     CLOSE_CONNECTIONS = 'close_connections',
+    UPGRADE_UI = 'upgrade_ui',
+    UI_STATUS = 'ui_status',
+  }
+
+  export interface ClashUIStatus {
+    enabled: number;
+    ready: boolean;
+    dir: string;
   }
 
   export interface Outbound {
@@ -123,6 +132,35 @@ export namespace NetShift {
     outbounds: Outbound[];
   }
 
+  export interface VpnTunnelStatus {
+    interface: string;
+    up: boolean;
+    operstate: string;
+    rx_bytes: number;
+    tx_bytes: number;
+    proto: 'amneziawg' | 'wireguard' | 'other';
+    endpoint: string;
+    latest_handshake: number;
+  }
+
+  export type VpnStatusMap = Record<string, VpnTunnelStatus>;
+
+  export type SectionSelectionMode =
+    | 'auto_fastest'
+    | 'auto_stable'
+    | 'priority'
+    | 'manual'
+    | 'single';
+
+  export interface SectionSelectionInfo {
+    mode: SectionSelectionMode;
+    failoverActive: boolean;
+    activeNodeName?: string;
+    autoGroupCode?: string;
+    toleranceMs?: number;
+    deltaVsAutoMs?: number | null;
+  }
+
   export interface OutboundGroup {
     withTagSelect: boolean;
     code: string;
@@ -136,7 +174,11 @@ export namespace NetShift {
     isSubscription?: boolean;
     sectionName?: string;
     subscriptionSourceSection?: string;
+    subscriptionUpdateInterval?: string;
+    subscriptionUpdateTime?: string;
     connectionType?: string;
+    selectionInfo?: SectionSelectionInfo;
+    vpnStatus?: VpnTunnelStatus;
   }
 
   export interface ConfigProxyUrlTestSection {
@@ -228,6 +270,15 @@ export namespace NetShift {
     '.name': string;
     '.type': 'settings' | 'section';
     disabled?: '0' | '1';
+    priority_mode?: '0' | '1';
+    urltest_tolerance?: string;
+    failover_direct?: '0' | '1';
+    stable_selection?: '0' | '1';
+    enable_yacd?: '0' | '1';
+    enable_yacd_wan_access?: '0' | '1';
+    yacd_ui?: string;
+    yacd_ui_url?: string;
+    yacd_ui_storage?: 'flash' | 'tmp';
     yacd_secret_key?: string;
   };
 
@@ -293,6 +344,12 @@ export namespace NetShift {
     reality?: { rejected: number; stock_core: boolean };
   }
 
+  export interface RouteCheckShadowedMatch {
+    section: string;
+    via: string;
+    match: string;
+  }
+
   export interface RouteCheckResult {
     error?: string;
     target?: string;
@@ -310,6 +367,8 @@ export namespace NetShift {
     } | null;
     incomplete?: boolean;
     skipped_rules?: string[];
+    active_node?: string;
+    shadowed_matches?: RouteCheckShadowedMatch[];
   }
 
   export interface GetStatus {

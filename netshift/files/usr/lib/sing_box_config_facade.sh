@@ -1160,6 +1160,7 @@ sing_box_cf_prepare_subscription_batch() {
     local include_keywords_json="${3:-[]}"
     local exclude_keywords_json="${4:-[]}"
     local sing_box_extended="false"
+    local utls_core="false"
     local reality_mlkem="false"
     local reality_mlkem_core="false"
     local param_filter="${SUBSCRIPTION_PARAM_FILTER:-}"
@@ -1172,6 +1173,14 @@ sing_box_cf_prepare_subscription_batch() {
 
     if is_sing_box_extended; then
         sing_box_extended="true"
+    fi
+    # Cache build tags once per shell (reusing any caller-provided cache) so
+    # repeated calls (e.g. filterpreview.sh) do not unpack UPX sing-box-lite again.
+    if [ -z "${NETSHIFT_SING_BOX_TAGS+x}" ]; then
+        NETSHIFT_SING_BOX_TAGS="$(get_sing_box_tags)"
+    fi
+    if core_has_tag with_utls; then
+        utls_core="true"
     fi
     # Per-section option, set (and gated on the core) by set_section_reality_mlkem.
     if [ "${NETSHIFT_REALITY_MLKEM:-0}" = "1" ]; then
@@ -1213,6 +1222,7 @@ sing_box_cf_prepare_subscription_batch() {
         --slurpfile sub "$subscription_json_path" \
         --arg feed_key "$SUBSCRIPTION_FEED_MARKER_KEY" \
         --argjson extended "$sing_box_extended" \
+        --argjson utls_core "$utls_core" \
         --argjson reality_mlkem "$reality_mlkem" \
         --argjson reality_mlkem_core "$reality_mlkem_core" \
         --argjson cure_fragment "$cure_fragment" \
@@ -1351,6 +1361,19 @@ sing_box_cf_prepare_subscription_batch() {
                                   else del(.tls.reality.support_x25519mlkem768) end)
                             else del(.tls.reality.support_x25519mlkem768) end)
                       else . end
+                    # REALITY requires uTLS in sing-box (`uTLS is required by reality client`).
+                    # Native sing-box JSON feeds sometimes omit tls.utls, pass `{}` or set
+                    # `enabled: false`; fill in chrome uTLS when the core supports with_utls
+                    # so `sing-box check` does not drop otherwise valid REALITY nodes.
+                    | if $utls_core
+                         and ((.tls | type) == "object")
+                         and ((.tls.reality | type) == "object")
+                         and ((.tls.reality.enabled // false) == true)
+                         and (if (.tls.utls | type) == "object"
+                              then ((.tls.utls.enabled // false) != true)
+                              else true end)
+                      then (.tls.utls = {enabled: true, fingerprint: "chrome"})
+                      else . end
                     # Per-section ClientHello cures. Only TCP-TLS nodes: hysteria
                     # and tuic speak QUIC, where a TCP split has no target.
                     # curve_preferences is skipped on uTLS/REALITY nodes;
@@ -1400,10 +1423,57 @@ sing_box_cf_prepare_subscription_batch() {
     ' 2>/dev/null
 }
 
+# Extract a concise single-line reason from `sing-box check` output.
+# Strips ANSI color escapes via POSIX awk (\033, never BusyBox-unsafe \x1b),
+# selects the first FATAL/ERROR line (or falls back to the last non-empty line),
+# removes the temporary config file path, and truncates to 160 characters.
+_sing_box_cf_extract_check_error() {
+    local errfile="$1"
+    local tmp_path="${2:-}"
+
+    [ -s "$errfile" ] || return 0
+    awk -v tmp="$tmp_path" '
+        {
+            gsub(/\033\[[0-9;]*[A-Za-z]/, "")
+            gsub(/\015/, "")
+            gsub(/[ \t]+/, " ")
+            sub(/^ /, "")
+            sub(/ $/, "")
+            if (length($0) == 0) next
+            last = $0
+            if (first_err == "" && ($0 ~ /(^|[ \t])(FATAL|ERROR)([^A-Za-z]|$)/)) {
+                first_err = $0
+            }
+        }
+        END {
+            line = (first_err != "") ? first_err : last
+            if (length(line) == 0) exit
+            if (tmp != "") {
+                needle = " at " tmp ":"
+                idx = index(line, needle)
+                if (idx > 0) {
+                    line = substr(line, 1, idx - 1) ":" substr(line, idx + length(needle))
+                }
+                while ((idx = index(line, tmp)) > 0) {
+                    line = substr(line, 1, idx - 1) substr(line, idx + length(tmp))
+                }
+            }
+            gsub(/[ \t]+/, " ", line)
+            sub(/^ /, "", line)
+            sub(/ $/, "", line)
+            if (length(line) > 160) {
+                line = substr(line, 1, 160)
+            }
+            if (length(line) > 0) print line
+        }
+    ' "$errfile" 2>/dev/null
+}
+
 #######################################
 # Try to append a slice of prepared outbounds to the config and validate it once
 # with a single `sing-box check`. On success the validated config (including the
-# appended outbounds) is exposed via SING_BOX_CF_TRY_CONFIG.
+# appended outbounds) is exposed via SING_BOX_CF_TRY_CONFIG. On failure the
+# formatted `sing-box check` diagnostic is exposed via SING_BOX_CF_TRY_ERROR.
 # Arguments:
 #   config: string (JSON), base configuration to append to
 #   outbounds_json: string (JSON array), outbound objects to append (already tagged)
@@ -1413,9 +1483,10 @@ sing_box_cf_prepare_subscription_batch() {
 sing_box_cf_try_subscription_batch() {
     local config="$1"
     local outbounds_json="$2"
-    local updated_config validation_tmp
+    local updated_config validation_tmp check_err
 
     SING_BOX_CF_TRY_CONFIG=""
+    SING_BOX_CF_TRY_ERROR=""
 
     updated_config=$(printf '%s' "$config" | jq -c --argjson new "$outbounds_json" '.outbounds += $new' 2>/dev/null)
     if [ -z "$updated_config" ]; then
@@ -1423,53 +1494,40 @@ sing_box_cf_try_subscription_batch() {
     fi
 
     validation_tmp="$(mktemp)" || return 1
+    check_err="${validation_tmp}.err"
     sing_box_cm_save_config_to_file "$updated_config" "$validation_tmp"
-    if ! sing_box_oneshot -c "$validation_tmp" check > /dev/null 2>&1; then
-        rm -f "$validation_tmp"
+    if ! sing_box_oneshot -c "$validation_tmp" check > "$check_err" 2>&1; then
+        SING_BOX_CF_TRY_ERROR="$(_sing_box_cf_extract_check_error "$check_err" "$validation_tmp")"
+        rm -f "$validation_tmp" "$check_err"
         return 1
     fi
-    rm -f "$validation_tmp"
+    rm -f "$validation_tmp" "$check_err"
 
     SING_BOX_CF_TRY_CONFIG="$updated_config"
     return 0
 }
 
 #######################################
-# Recursively validate a range of prepared outbounds, isolating and skipping the
-# ones the current sing-box build rejects. Mirrors podkop-plus' bisection design:
-# a clean range costs a single `sing-box check`; only ranges containing a bad
-# outbound are split further (groups <= 8 are probed one-by-one).
-# Reads/updates the SING_BOX_CF_BATCH_* globals set up by the caller.
+# Split a range that already failed validation (or log and skip a single bad
+# outbound with its `sing-box check` reason).
 # Arguments:
 #   start: integer, first index (0-based) into SING_BOX_CF_BATCH_OUTBOUNDS
-#   count: integer, number of outbounds in the range
+#   count: integer, number of outbounds in the failed range
 #######################################
-sing_box_cf_apply_subscription_range() {
+sing_box_cf_bisect_subscription_range() {
     local start="$1"
     local count="$2"
-    local slice display_name half rest index
-
-    [ "$count" -gt 0 ] || return 0
-
-    slice=$(printf '%s' "$SING_BOX_CF_BATCH_OUTBOUNDS" |
-        jq -c --argjson start "$start" --argjson count "$count" '.[$start:($start + $count)]' 2>/dev/null)
-    if [ -z "$slice" ] || [ "$slice" = "[]" ]; then
-        SING_BOX_CF_BATCH_SKIPPED=$((SING_BOX_CF_BATCH_SKIPPED + count))
-        return 0
-    fi
-
-    if sing_box_cf_try_subscription_batch "$SING_BOX_CF_BATCH_CONFIG" "$slice"; then
-        SING_BOX_CF_BATCH_CONFIG="$SING_BOX_CF_TRY_CONFIG"
-        SING_BOX_CF_BATCH_KEPT=$((SING_BOX_CF_BATCH_KEPT + count))
-        SING_BOX_CF_BATCH_KEPT_RANGES="$SING_BOX_CF_BATCH_KEPT_RANGES $start:$count"
-        return 0
-    fi
+    local display_name half rest index
 
     if [ "$count" -eq 1 ]; then
         display_name=$(printf '%s' "$SING_BOX_CF_BATCH_NAMES" |
             jq -r --argjson start "$start" '.[$start] // "unknown"' 2>/dev/null)
         [ -n "$display_name" ] || display_name="unknown"
-        log "Skip unsupported outbound for current sing-box: '$display_name'" "warn"
+        if [ -n "${SING_BOX_CF_TRY_ERROR:-}" ]; then
+            log "Skip unsupported outbound for current sing-box: '$display_name' ($SING_BOX_CF_TRY_ERROR)" "warn"
+        else
+            log "Skip unsupported outbound for current sing-box: '$display_name'" "warn"
+        fi
         SING_BOX_CF_BATCH_SKIPPED=$((SING_BOX_CF_BATCH_SKIPPED + 1))
         return 0
     fi
@@ -1488,6 +1546,40 @@ sing_box_cf_apply_subscription_range() {
     rest=$((count - half))
     sing_box_cf_apply_subscription_range "$start" "$half"
     sing_box_cf_apply_subscription_range $((start + half)) "$rest"
+}
+
+#######################################
+# Recursively validate a range of prepared outbounds, isolating and skipping the
+# ones the current sing-box build rejects. Mirrors podkop-plus' bisection design:
+# a clean range costs a single `sing-box check`; only ranges containing a bad
+# outbound are split further (groups <= 8 are probed one-by-one).
+# Reads/updates the SING_BOX_CF_BATCH_* globals set up by the caller.
+# Arguments:
+#   start: integer, first index (0-based) into SING_BOX_CF_BATCH_OUTBOUNDS
+#   count: integer, number of outbounds in the range
+#######################################
+sing_box_cf_apply_subscription_range() {
+    local start="$1"
+    local count="$2"
+    local slice
+
+    [ "$count" -gt 0 ] || return 0
+
+    slice=$(printf '%s' "$SING_BOX_CF_BATCH_OUTBOUNDS" |
+        jq -c --argjson start "$start" --argjson count "$count" '.[$start:($start + $count)]' 2>/dev/null)
+    if [ -z "$slice" ] || [ "$slice" = "[]" ]; then
+        SING_BOX_CF_BATCH_SKIPPED=$((SING_BOX_CF_BATCH_SKIPPED + count))
+        return 0
+    fi
+
+    if sing_box_cf_try_subscription_batch "$SING_BOX_CF_BATCH_CONFIG" "$slice"; then
+        SING_BOX_CF_BATCH_CONFIG="$SING_BOX_CF_TRY_CONFIG"
+        SING_BOX_CF_BATCH_KEPT=$((SING_BOX_CF_BATCH_KEPT + count))
+        SING_BOX_CF_BATCH_KEPT_RANGES="$SING_BOX_CF_BATCH_KEPT_RANGES $start:$count"
+        return 0
+    fi
+
+    sing_box_cf_bisect_subscription_range "$start" "$count"
 }
 
 #######################################
@@ -1609,7 +1701,29 @@ sing_box_cf_add_subscription_outbounds() {
     SING_BOX_CF_BATCH_SKIPPED=0
     SING_BOX_CF_BATCH_KEPT_RANGES=""
 
-    sing_box_cf_apply_subscription_range 0 "$kept_count"
+    if [ -z "$SING_BOX_CF_BATCH_OUTBOUNDS" ] || [ "$SING_BOX_CF_BATCH_OUTBOUNDS" = "[]" ]; then
+        SING_BOX_CF_BATCH_SKIPPED=$((SING_BOX_CF_BATCH_SKIPPED + kept_count))
+    elif sing_box_cf_try_subscription_batch "$SING_BOX_CF_BATCH_CONFIG" "$SING_BOX_CF_BATCH_OUTBOUNDS"; then
+        SING_BOX_CF_BATCH_CONFIG="$SING_BOX_CF_TRY_CONFIG"
+        SING_BOX_CF_BATCH_KEPT="$kept_count"
+        SING_BOX_CF_BATCH_KEPT_RANGES="0:$kept_count"
+    else
+        # Before bisecting every subscription node, check the base config alone:
+        # if the base config is invalid, avoid O(N) futile `sing-box check` runs
+        # blaming every outbound.
+        local batch_err="${SING_BOX_CF_TRY_ERROR:-}"
+        if ! sing_box_cf_try_subscription_batch "$config" "[]"; then
+            if [ -n "${SING_BOX_CF_TRY_ERROR:-}" ]; then
+                log "Base sing-box configuration failed validation before bisecting subscription outbounds for section '$section' ($SING_BOX_CF_TRY_ERROR)" "error"
+            else
+                log "Base sing-box configuration failed validation before bisecting subscription outbounds for section '$section'" "error"
+            fi
+            echo "$config"
+            return 1
+        fi
+        SING_BOX_CF_TRY_ERROR="$batch_err"
+        sing_box_cf_bisect_subscription_range 0 "$kept_count"
+    fi
 
     if [ "$SING_BOX_CF_BATCH_KEPT" -eq 0 ]; then
         log "No valid subscription outbounds remained after validation for section '$section'" "error"

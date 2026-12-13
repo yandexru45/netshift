@@ -8,6 +8,11 @@ config settings 'settings'
         #option dns_pool_timeout '2s'
         #list dns_forward 'ru 77.88.8.8'
         option dns_rewrite_ttl '60'
+        # DNS HTTPS (TYPE 65 / ECH) query policy:
+        #   reject      - block all HTTPS DNS queries (default; avoids FakeIP bypass / QUIC stalls)
+        #   direct_only - allow HTTPS DNS for direct domains, reject for proxied domains (safe ECH)
+        #   allow       - allow all HTTPS DNS queries (may cause ipv4hint FakeIP bypass / QUIC stalls)
+        option dns_https_query 'reject'
         # EDNS Client Subnet (RFC 7871): IP address or prefix sent with every
         # DNS query so geo-distributed services resolve to the node closest to
         # the client. Empty/unset disables it (this is the default, and configs
@@ -31,6 +36,8 @@ config settings 'settings'
         #list badwan_monitored_interfaces 'wan'
         #option badwan_reload_delay '2000'
         option enable_yacd '0'
+        option yacd_ui 'metacubexd'
+        option yacd_ui_storage 'flash'
         # QUIC: 0 off | 1 reject the QUIC that goes through the tunnel | all also refuse the QUIC that goes out directly (UDP/443)
         option disable_quic '0'
         option update_interval '1d'

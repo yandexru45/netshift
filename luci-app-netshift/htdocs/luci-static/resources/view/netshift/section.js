@@ -40,7 +40,72 @@ function createSectionContent(section) {
     _("Mixed proxy and DNS resolution tuning"),
   );
 
+  const MAX_CONFLICT_ITEMS = 10;
+  const renderConflictCallout = (section_id) => {
+    const allSections = uci.sections("netshift", "section") || [];
+    const conflicts = main.findSectionDomainConflicts(allSections, section_id);
+
+    if (!conflicts.length) {
+      return null;
+    }
+
+    const shown = conflicts.slice(0, MAX_CONFLICT_ITEMS);
+    const extra = conflicts.length - shown.length;
+
+    return E("div", { class: "ns-section-conflicts" }, [
+      E(
+        "div",
+        { class: "ns-section-conflicts__title" },
+        _("Domain conflicts and redundancies (%s)").format(conflicts.length),
+      ),
+      E("ul", { class: "ns-section-conflicts__list" }, [
+        ...shown.map((item) => E("li", {}, main.formatDomainConflict(item))),
+        ...(extra > 0
+          ? [E("li", {}, _("… and %s more").format(extra))]
+          : []),
+      ]),
+    ]);
+  };
+
   let o = section.taboption(
+    "connection",
+    form.DummyValue,
+    "_section_summary",
+  );
+  o.render = function (option_index, section_id) {
+    const sec = uci.get("netshift", section_id) || { ".name": section_id };
+    const chips = main.buildSectionSummaryChips(sec);
+    const conflictCallout = renderConflictCallout(section_id);
+
+    if (!chips.length && !conflictCallout) {
+      return Promise.resolve(E([]));
+    }
+
+    return Promise.resolve(
+      E("div", { class: "ns-section-overview" }, [
+        ...(chips.length
+          ? [
+              E(
+                "div",
+                { class: "ns-section-summary" },
+                chips.map((chip) =>
+                  E(
+                    "span",
+                    {
+                      class: `ns-section-chip ns-section-chip--${chip.tone}`,
+                    },
+                    chip.label,
+                  ),
+                ),
+              ),
+            ]
+          : []),
+        ...(conflictCallout ? [conflictCallout] : []),
+      ]),
+    );
+  };
+
+  o = section.taboption(
     "connection",
     form.ListValue,
     "connection_type",
@@ -1890,6 +1955,15 @@ function createSectionContent(section) {
     }
 
     return validation.message;
+  };
+
+  o = section.taboption(
+    "routing",
+    form.DummyValue,
+    "_routing_domain_conflicts",
+  );
+  o.render = function (option_index, section_id) {
+    return Promise.resolve(renderConflictCallout(section_id) || E([]));
   };
 
   o = section.taboption(

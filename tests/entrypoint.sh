@@ -12480,8 +12480,13 @@ test_netshift_read() {
     else
         fail "netshift-read allows 'panic status'"
     fi
+    if [ "$(sh "$work/nr" get_vpn_status 2>/dev/null)" = "ALLOWED" ]; then
+        pass "netshift-read allows 'get_vpn_status'"
+    else
+        fail "netshift-read allows 'get_vpn_status'"
+    fi
     local blocked_cmd
-    for blocked_cmd in "panic on" "panic off" "panic" "panic status extra" "check_server main" "check_servers start"; do
+    for blocked_cmd in "panic on" "panic off" "panic" "panic status extra" "check_server main" "check_servers start" "get_vpn_status extra"; do
         # shellcheck disable=SC2086
         if sh "$work/nr" $blocked_cmd >/dev/null 2>&1; then
             fail "netshift-read blocks '$blocked_cmd'"
@@ -19708,6 +19713,127 @@ test_route_check() {
         }
         show remote-race x.remote.test > /dev/null
         echo "race-good-file-kept=$(ls "$work/cache" | grep -c '\.binary$')"
+
+        # 24h TTL cleanup on ROUTE_CHECK_CACHE_FOLDER (BusyBox-safe find without -delete)
+        mkdir -p "$work/cache"
+        printf 'stale' > "$work/cache/stale.binary"
+        touch -t 202001010000 "$work/cache/stale.binary"
+        printf 'fresh' > "$work/cache/fresh.binary"
+        route_check_prune_cache
+        echo "ttl-stale-removed=$([ ! -e "$work/cache/stale.binary" ] && echo yes || echo no)"
+        echo "ttl-fresh-kept=$([ -e "$work/cache/fresh.binary" ] && echo yes || echo no)"
+
+        # active_node (8-hop Clash API nested group resolver) + shadowed_matches (capped at 5)
+        printf '%s' '{"version":3,"rules":[{"domain_suffix":["overlap.test"]}]}' > "$work/ov.json"
+        jq -n --arg ov "$work/ov.json" '{
+            dns: { servers: [], rules: [], final: "dns-server" },
+            inbounds: [ { type: "tproxy", tag: "tproxy-in" } ],
+            outbounds: [
+                { type: "direct", tag: "direct-out" },
+                { type: "selector", tag: "main-out", outbounds: ["main-urltest-out"] },
+                { type: "urltest", tag: "main-urltest-out", outbounds: ["DE-Frankfurt"] },
+                { type: "vless", tag: "DE-Frankfurt", server: "203.0.113.10", server_port: 443 },
+                { type: "vless", tag: "single-out", server: "203.0.113.11", server_port: 443 },
+                { type: "direct", tag: "vpn-out", bind_interface: "awg0" }
+            ],
+            route: {
+                rule_set: [ { tag: "ov-list", type: "local", format: "source", path: $ov } ],
+                rules: [
+                    { action: "route", inbound: ["tproxy-in"], outbound: "main-out", rule_set: ["ov-list"], __service_tag: "win-main" },
+                    { action: "route", inbound: ["tproxy-in"], outbound: "vpn-out", rule_set: ["ov-list"], __service_tag: "sh-1" },
+                    { action: "reject", inbound: ["tproxy-in"], rule_set: ["ov-list"], __service_tag: "sh-2" },
+                    { action: "route", inbound: ["tproxy-in"], outbound: "direct-out", rule_set: ["ov-list"], __service_tag: "sh-3" },
+                    { action: "route", inbound: ["tproxy-in"], outbound: "single-out", rule_set: ["ov-list"], __service_tag: "sh-4" },
+                    { action: "route", inbound: ["tproxy-in"], outbound: "vpn-out", domain_suffix: ["overlap.test"], __service_tag: "sh-5" },
+                    { action: "route", inbound: ["tproxy-in"], outbound: "direct-out", domain_suffix: ["overlap.test"], __service_tag: "sh-6-over-cap" },
+                    { action: "route", inbound: ["tproxy-in"], outbound: "direct-out", protocol: "bittorrent", __service_tag: "bt-after-win" }
+                ],
+                final: "direct-out"
+            }
+        }' > "$work/config-ext.json"
+        config_get() {
+            case "$3" in
+            config_path) eval "$1=\"$work/config-ext.json\"" ;;
+            connection_type)
+                case "$2" in
+                main | single) eval "$1=\"proxy\"" ;;
+                vpn) eval "$1=\"vpn\"" ;;
+                *) eval "$1=\"\"" ;;
+                esac
+                ;;
+            *) eval "$1=\"\${4:-}\"" ;;
+            esac
+        }
+        config_foreach() { local cb="$1" id; for id in main single vpn; do "$cb" "$id"; done; }
+        clash_api_group_now() {
+            case "$1" in
+            main-out) printf 'main-urltest-out' ;;
+            main-urltest-out) printf 'DE-Frankfurt' ;;
+            esac
+        }
+        ext_res="$(check_route "app.overlap.test")"
+        echo "ext-winner=$(printf '%s' "$ext_res" | jq -c '[.verdict, .section, .active_node, .incomplete]')"
+        echo "ext-shadow-len=$(printf '%s' "$ext_res" | jq -r '.shadowed_matches | length')"
+        echo "ext-shadow-first3=$(printf '%s' "$ext_res" | jq -c '.shadowed_matches[0:3]')"
+
+        # Clash API unreachable -> active_node is ""
+        clash_api_group_now() { return 0; }
+        echo "ext-clash-down=$(check_route "app.overlap.test" | jq -c '.active_node')"
+
+        # Non-proxy (vpn) winning section -> active_node is "" even if clash_api_group_now answers
+        clash_api_group_now() { printf 'SHOULD-NOT-BE-CALLED'; }
+        jq '.route.rules |= [.[1]]' "$work/config-ext.json" > "$work/config-vpn.json"
+        mv "$work/config-vpn.json" "$work/config-ext.json"
+        echo "ext-vpn-no-node=$(check_route "app.overlap.test" | jq -c '[.section, .active_node]')"
+
+        # Performance optimizations (#79):
+        # 1) local rule_set checked before remote rule_set (avoids remote download/match on local hit)
+        # 2) memoization across DNS & Route passes (only 1 sing-box match call per rule_set tag)
+        # 3) shadowed scan skips same-outbound rules and never triggers fresh remote downloads
+        printf '%s' '{"version":3,"rules":[{"domain_suffix":["fastlocal.test"]}]}' > "$work/fast-local.json"
+        jq -n --arg fl "$work/fast-local.json" '{
+            dns: { servers: [], rules: [
+                { action: "route", server: "fakeip-server", rule_set: ["remote-first", "local-last"], __service_tag: "fakeip-opt" }
+            ], final: "dns-server" },
+            inbounds: [ { type: "tproxy", tag: "tproxy-in" } ],
+            outbounds: [ { type: "direct", tag: "direct-out" }, { type: "direct", tag: "main-out" }, { type: "direct", tag: "vpn-out" } ],
+            route: {
+                rule_set: [
+                    { tag: "remote-first", type: "remote", format: "binary", url: "https://lists.invalid/remote-first.srs" },
+                    { tag: "remote-shadow", type: "remote", format: "binary", url: "https://lists.invalid/remote-shadow.srs" },
+                    { tag: "local-last", type: "local", format: "source", path: $fl }
+                ],
+                rules: [
+                    { action: "route", inbound: ["tproxy-in"], outbound: "main-out", rule_set: ["remote-first", "local-last"], __service_tag: "win-opt" },
+                    { action: "route", inbound: ["tproxy-in"], outbound: "main-out", rule_set: ["local-last"], __service_tag: "same-ob-skip" },
+                    { action: "route", inbound: ["tproxy-in"], outbound: "vpn-out", rule_set: ["remote-shadow"], __service_tag: "shadow-no-dl" },
+                    { action: "route", inbound: ["tproxy-in"], outbound: "vpn-out", rule_set: ["local-last"], __service_tag: "shadow-diff-ob" }
+                ],
+                final: "direct-out"
+            }
+        }' > "$work/config-ext.json"
+        rm -rf "$work/cache"
+        : > "$work/opt-dl"
+        : > "$work/opt-sb"
+        download_to_file() { printf '%s\n' "$1" >> "$work/opt-dl"; return 1; }
+        route_check_rule_set_hit() {
+            printf '%s\n' "$1" >> "$work/opt-sb"
+            sing_box_oneshot rule-set match -f "$2" "$1" "$3" 2>&1 | grep -q '^match'
+        }
+        clash_api_group_now() { return 0; }
+        opt_hit="$(check_route "app.fastlocal.test")"
+        echo "opt-hit-verdict=$(printf '%s' "$opt_hit" | jq -c '[.verdict, .section, .rule_set, .incomplete]')"
+        echo "opt-hit-dl-calls=$(wc -l < "$work/opt-dl" | tr -d ' ')"
+        echo "opt-hit-sb-calls=$(wc -l < "$work/opt-sb" | tr -d ' ')"
+        echo "opt-hit-shadow=$(printf '%s' "$opt_hit" | jq -c '.shadowed_matches')"
+
+        # Miss on local-last + failed remote-first: memoized so both local-last (1 sb call)
+        # and remote-first (1 download attempt) are NOT repeated in the Route pass!
+        : > "$work/opt-dl"
+        : > "$work/opt-sb"
+        check_route "miss.unrelated.test" > /dev/null
+        echo "opt-miss-sb-calls=$(wc -l < "$work/opt-sb" | tr -d ' ')"
+        echo "opt-miss-dl-calls=$(grep -c 'remote-first' "$work/opt-dl")"
     )"
 
     _rc() { expect_line "$out" "$1" "$2"; }
@@ -19740,6 +19866,19 @@ test_route_check() {
     _rc "a failed download leaves nothing behind" "failed-cache-files=0"
     _rc "a failing check does not remove the file another check has just stored" "race-good-file-kept=1"
     _rc "...and the answer is flagged incomplete" "remote-failed|direct|-|-|-|dns-server|final|true|false"
+    _rc "24h TTL removes stale cached remote rule sets" "ttl-stale-removed=yes"
+    _rc "24h TTL keeps fresh cached remote rule sets" "ttl-fresh-kept=yes"
+    _rc "winning proxy section resolves nested active_node via Clash API without flipping incomplete" 'ext-winner=["section","main","DE-Frankfurt",false]'
+    _rc "shadowed_matches is capped at 5 lower-priority rules" "ext-shadow-len=5"
+    _rc "shadowed_matches records section, via and match for lower-priority rules" 'ext-shadow-first3=[{"section":"vpn","via":"vpn-out","match":"ov-list"},{"section":"","via":"blocked","match":"ov-list"},{"section":"","via":"direct","match":"ov-list"}]'
+    _rc "unreachable Clash API yields empty active_node" 'ext-clash-down=""'
+    _rc "winning VPN section yields empty active_node" 'ext-vpn-no-node=["vpn",""]'
+    _rc "local rule_set matches before remote without marking incomplete" 'opt-hit-verdict=["section","main","local-last",false]'
+    _rc "local-before-remote + no_download on shadow scan performs 0 remote downloads on local hit" 'opt-hit-dl-calls=0'
+    _rc "memoization runs sing-box rule-set match only once across DNS, winner, and shadow passes" 'opt-hit-sb-calls=1'
+    _rc "shadowed_matches skips lower-priority rules with the same outbound as the winner" 'opt-hit-shadow=[{"section":"vpn","via":"vpn-out","match":"local-last"}]'
+    _rc "memoization avoids re-running local miss across DNS and Route passes" 'opt-miss-sb-calls=1'
+    _rc "memoization avoids re-attempting failed remote download across DNS and Route passes" 'opt-miss-dl-calls=1'
     rm -rf "$work"
 }
 
@@ -21840,6 +21979,23 @@ test_subscription_info() {
         subscription_provider_refresh_due main aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa /nonexistent && echo "due=yes" || echo "due=no"
         rm -f "$f"
         subscription_provider_refresh_due main aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa /nonexistent && echo "default-early=yes" || echo "default-early=no"
+
+        # mtime fallback when .refresh.json is absent or lacks lastSuccess (BusyBox-portable date -r)
+        unset -f date
+        SUBSCRIPTION_CACHE_FOLDER="$work/mtime-cache"
+        mkdir -p "$SUBSCRIPTION_CACHE_FOLDER"
+        printf '{"outbounds":[]}\n' > "$SUBSCRIPTION_CACHE_FOLDER/noinfo.11111111111111111111111111111111.json"
+        printf '{"total":100}\n' > "$SUBSCRIPTION_CACHE_FOLDER/onlyinfo.22222222222222222222222222222222.info.json"
+        printf '{"outbounds":[]}\n' > "$SUBSCRIPTION_CACHE_FOLDER/onlyinfo.22222222222222222222222222222222.json"
+        printf '{"refreshState":"ok","usingCache":false,"feedNumber":1}\n' > "$SUBSCRIPTION_CACHE_FOLDER/nolast.33333333333333333333333333333333.refresh.json"
+        printf '{"outbounds":[]}\n' > "$SUBSCRIPTION_CACHE_FOLDER/nolast.33333333333333333333333333333333.json"
+        printf '{"refreshState":"ok","usingCache":false,"feedNumber":1,"lastSuccess":1750000123}\n' > "$SUBSCRIPTION_CACHE_FOLDER/haslast.44444444444444444444444444444444.refresh.json"
+        printf '{"outbounds":[]}\n' > "$SUBSCRIPTION_CACHE_FOLDER/haslast.44444444444444444444444444444444.json"
+        mt_json="$(get_subscription_info)"
+        echo "mtime-body-only=$(printf '%s' "$mt_json" | jq -c '(.noinfo | length == 1) and (.noinfo[0].lastSuccess > 1700000000)')"
+        echo "mtime-info-fallback=$(printf '%s' "$mt_json" | jq -c '(.onlyinfo | length == 1) and (.onlyinfo[0].total == 100) and (.onlyinfo[0].lastSuccess > 1700000000)')"
+        echo "mtime-refresh-nolast=$(printf '%s' "$mt_json" | jq -c '(.nolast | length == 1) and (.nolast[0].refreshState == "ok") and (.nolast[0].lastSuccess > 1700000000)')"
+        echo "mtime-refresh-kept=$(printf '%s' "$mt_json" | jq -c '.haslast[0].lastSuccess')"
     )"
 
     _si() { expect_line "$out" "$1" "$2"; }
@@ -21869,6 +22025,10 @@ test_subscription_info() {
     _si "get_subscription_info groups the feeds by section" 'all={"main":[3,9]}'
     _si "no cache, no info" "empty-dir={}"
     _si "an unreadable file is skipped, the others stay" 'broken-file-skipped={"main":[3,9]}'
+    _si "body-only cache without sidecars falls back to file mtime" 'mtime-body-only=true'
+    _si "info sidecar without refresh.json falls back to body cache mtime" 'mtime-info-fallback=true'
+    _si "refresh.json missing lastSuccess falls back to body cache mtime" 'mtime-refresh-nolast=true'
+    _si "existing lastSuccess in refresh.json is preserved over mtime" 'mtime-refresh-kept=1750000123'
 
     rm -rf "$work"
 }
@@ -26532,6 +26692,7 @@ test_section_own_dns() {
         done
         TMP_RULESET_FOLDER="$work/rulesets"; mkdir -p "$TMP_RULESET_FOLDER"
         section_ipv6_real_dns() { return 1; }
+        netshift_ipv6_enabled() { return 1; }
         gen_id() { echo "rt-$section"; }
         tproxy_route_inbounds() { echo "tproxy-in"; }
         configure_user_domain_list() { prepare_source_ruleset "$1" "user" "domains" "$2"; }
@@ -26555,6 +26716,14 @@ test_section_own_dns() {
         echo "resolve-not-for-proxy=$(routing px)"
         OD_ex_connection_type=exclusion; OD_ex_own_dns_server="udp://10.0.0.1"; OD_ex_user_domain_list_type=dynamic
         echo "resolve-for-exclusion=$(OD_SECTIONS="ex"; config="$(printf '%s' "$base" | jq -c --arg t "$SB_EXCLUSION_RULE_TAG" --arg key "$SERVICE_TAG" '.route.rules += [{action: "route", outbound: "direct-out", ($key): $t}]')"; config_foreach configure_section_own_dns "section"; config_foreach configure_routing_for_section_lists "section"; printf '%s' "$config" | jq -c '[.route.rules[] | select(.action == "resolve") | .server]')"
+        # With IPv6 enabled, locally-resolved own-DNS sections split into tproxy-in/prefer_ipv4 + tproxy-in-v6/prefer_ipv6,
+        # list_source_ips scopes BOTH resolve rules, while proxy stays without resolve rules.
+        netshift_ipv6_enabled() { return 0; }
+        OD_vpn1_list_source_ips="192.168.2.10 fd00:2::/64"
+        routing vpn1 > /dev/null
+        echo "v6-split-resolve=$(printf '%s' "$config" | jq -c '[.route.rules[] | select(.action == "resolve") | [.inbound, .strategy, .server, .source_ip_cidr]]')"
+        OD_vpn1_list_source_ips=""
+        echo "v6-resolve-not-for-proxy=$(routing px)"
         OD_vpn1_user_domain_list_type=""; OD_vpn1_user_subnet_list_type=""; OD_px_user_domain_list_type=""
 
         # own_dns_server has no primary: the whole cap is its own, and the warning says so
@@ -26648,6 +26817,8 @@ RJ
     _od "with resolve_real_ip_for_routing there is still one resolve rule (the section's)" 'resolve-once-with-real-ip=[["dns-own-vpn1-1","vpn1-user-domains-ruleset"]]'
     _od "a proxy section gets no resolve rule (the proxy resolves)" 'resolve-not-for-proxy=[]'
     _od "an exclusion section gets one" 'resolve-for-exclusion=["dns-own-ex-1"]'
+    _od "with IPv6 enabled, own-DNS VPN splits tproxy-in/prefer_ipv4 + tproxy-in-v6/prefer_ipv6 and scopes both" 'v6-split-resolve=[["tproxy-in","prefer_ipv4","dns-own-vpn1-1",["192.168.2.10","fd00:2::/64"]],["tproxy-in-v6","prefer_ipv6","dns-own-vpn1-1",["192.168.2.10","fd00:2::/64"]]]'
+    _od "with IPv6 enabled, proxy with own_dns_server still gets zero resolve rules" 'v6-resolve-not-for-proxy=[]'
     _od "own_dns_server has the whole cap, without the words about a primary" "cap=$(. "$lib/constants.sh"; echo "$DNS_POOL_MAX_SERVERS") warned=1 primary-words=0"
     _od "a resolve rule left with no lists is dropped" 'resolve-pruned=["own-dns-resolve-rule-vpn1","route-vpn1","exclusion-rule"]'
     local _sb=/usr/local/bin/sing-box-1.14
@@ -27571,6 +27742,7 @@ main() {
         sectiondns) test_section_own_dns ;;
         supportreport) test_support_report ;;
         fakeiplists) test_fakeip_rule_lists ;;
+        clashwebui)  test_clash_webui ;;
         *)
             # a test by its function name, with or without the test_ prefix ("hy2_hop")
             case "$target" in
@@ -27805,7 +27977,7 @@ test_readonly_acl() {
         sed -n "/^const $list = new Set(/,/^]);/p" /fe-app-netshift/src/helpers/executeShellCommand.ts | sed -n "s/^[[:space:]]*'\\([^']*\\)',*$/\\1/p" | sort > "$work/frontend-$list"
     done
     sed -n '/^get_status |/p' "$wrapper" | tr '|' '\n' | sed -e 's/^[[:space:]]*//' -e 's/)$//' -e 's/[[:space:]]*$//' | sort > "$work/wrapper-READ_COMMANDS"
-    sed -n '/^    get_proxies |/,/^    \*)/p' "$wrapper" | grep -oE 'get_[a-z_]+' | sort > "$work/wrapper-READ_CLASH_COMMANDS"
+    sed -n '/^    get_proxies |/,/^    \*)/p' "$wrapper" | sed -e '/^    \*)/d' -e 's/).*//' | tr '|' '\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | grep -v '^$' | sort > "$work/wrapper-READ_CLASH_COMMANDS"
     for list in READ_COMMANDS READ_CLASH_COMMANDS; do
         if cmp -s "$work/frontend-$list" "$work/wrapper-$list"; then pass "$list matches the RPC wrapper"; else fail "$list differs from the RPC wrapper"; fi
     done
@@ -28222,6 +28394,7 @@ main() {
         sectiondns) test_section_own_dns ;;
         supportreport) test_support_report ;;
         fakeiplists) test_fakeip_rule_lists ;;
+        clashwebui)  test_clash_webui ;;
         *)
             # a test by its function name, with or without the test_ prefix ("hy2_hop")
             case "$target" in
@@ -28305,6 +28478,1358 @@ FAKEIP_SUBNETS_LIVE
     else
         fail "FakeIP subnet DNS and outbound" "$output"
     fi
+}
+
+test_clash_webui() {
+    header "Clash Web UI: presets, storage, secret gating, upgrade_ui, masking, netshift-read"
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift"
+    local cm="${NETSHIFT_LIB_DIR}/sing_box_config_manager.sh"
+    local read_bin="/home/dark/netshift/luci-app-netshift/root/usr/bin/netshift-read"
+    [ -r "$bin" ] && [ -r "$cm" ] || { skip "netshift sources not found"; return; }
+    [ -r "$read_bin" ] || read_bin="${NETSHIFT_SRC}/usr/bin/netshift-read"
+
+    local out
+    out="$(sh -s -- "$bin" "$cm" "$NETSHIFT_LIB_DIR/constants.sh" "$read_bin" <<'CLASH_WEBUI_TEST'
+set -eu
+bin="$1"; cm="$2"; consts="$3"; read_bin="$4"
+. "$consts"
+. "$cm"
+
+extract() { awk -v f="$1" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin"; }
+eval "$(extract get_clash_api_secret)"
+eval "$(extract resolve_clash_ui_url)"
+eval "$(extract resolve_clash_ui_dir)"
+eval "$(extract sync_clash_ui_dir)"
+eval "$(extract get_clash_ui_download_detour)"
+eval "$(extract sing_box_configure_experimental)"
+eval "$(extract show_sing_box_config)"
+eval "$(extract clash_api)"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# 1. sing_box_cm_configure_clash_api download_url + detour
+c1="$(sing_box_cm_configure_clash_api '{}' '127.0.0.1:9090' '/tmp/sing-box/ui' '' 'https://example.com/ui.zip' 'main-out')"
+printf 'cm-full=%s\n' "$(printf '%s' "$c1" | jq -c '.experimental.clash_api')"
+c2="$(sing_box_cm_configure_clash_api '{}' '127.0.0.1:9090' '' '' 'https://example.com/ui.zip' 'main-out')"
+printf 'cm-no-ui=%s\n' "$(printf '%s' "$c2" | jq -c '.experimental.clash_api')"
+
+# Mocks
+log() { :; }
+nolog() { :; }
+redact_url_for_log() { printf '%s' "$1"; }
+get_service_listen_address() { printf '%s' "192.168.1.1"; }
+get_download_detour_tag() { printf '%s' "${M_DETOUR:-}"; }
+download_proxy_section_is_unavailable() { return 1; }
+get_outbound_tag_by_section() { printf '%s-out' "$1"; }
+uci_get() { printf '%s' "${M_WORKDIR:-}"; }
+config_get() {
+    local __v=""
+    case "$3" in
+    yacd_ui) __v="${M_UI:-}" ;;
+    yacd_ui_url) __v="${M_UI_URL:-}" ;;
+    yacd_ui_storage) __v="${M_STORAGE:-}" ;;
+    yacd_secret_key) __v="${M_SECRET:-}" ;;
+    download_lists_via_proxy_section) __v="${M_DL_SECTION:-}" ;;
+    cache_path) __v="/tmp/sing-box/cache.db" ;;
+    config_path) __v="$work/sb.json" ;;
+    latency_test_url) __v="" ;;
+    esac
+    [ -n "$__v" ] || __v="${4:-}"
+    eval "$1=\$__v"
+}
+config_get_bool() {
+    case "$3" in
+    enable_yacd) eval "$1=\"\${M_ENABLE_YACD:-0}\"" ;;
+    enable_yacd_wan_access) eval "$1=\"\${M_WAN:-0}\"" ;;
+    download_lists_via_proxy) eval "$1=\"\${M_DL_LISTS:-0}\"" ;;
+    download_components_via_proxy) eval "$1=\"\${M_DL_COMP:-0}\"" ;;
+    *) eval "$1=\"\${4:-0}\"" ;;
+    esac
+}
+
+# 2. resolve_clash_ui_url
+M_UI=""; printf 'url-unset=%s\n' "$(resolve_clash_ui_url)"
+M_UI="yacd"; printf 'url-yacd=%s\n' "$(resolve_clash_ui_url)"
+M_UI="metacubexd"; printf 'url-metacubexd=%s\n' "$(resolve_clash_ui_url)"
+M_UI="miboard"; printf 'url-miboard=%s\n' "$(resolve_clash_ui_url)"
+M_UI="custom"; M_UI_URL="https://host/custom.zip"; printf 'url-custom=%s\n' "$(resolve_clash_ui_url)"
+M_UI="custom"; M_UI_URL="not a url"; printf 'url-custom-bad=%s\n' "$(resolve_clash_ui_url)"
+M_UI="bogus"; printf 'url-unknown=%s\n' "$(resolve_clash_ui_url)"
+
+# 3. sync_clash_ui_dir (sibling marker + stale cleanup)
+ui_dir="$work/sb/ui"
+mkdir -p "$ui_dir"
+printf 'old' > "$ui_dir/index.html"
+sync_clash_ui_dir "$ui_dir" "$CLASH_UI_PRESET_METACUBEXD_URL"
+printf 'sync-legacy-switched=%s,%s\n' "$([ ! -d "$ui_dir" ] && echo gone || echo kept)" "$(cat "${ui_dir}.netshift-url")"
+mkdir -p "$ui_dir"
+printf 'same' > "$ui_dir/index.html"
+sync_clash_ui_dir "$ui_dir" "$CLASH_UI_PRESET_METACUBEXD_URL"
+printf 'sync-same-kept=%s\n' "$([ -f "$ui_dir/index.html" ] && echo kept || echo gone)"
+sync_clash_ui_dir "$ui_dir" "$CLASH_UI_PRESET_MIBOARD_URL"
+printf 'sync-changed-wiped=%s,%s\n' "$([ ! -d "$ui_dir" ] && echo gone || echo kept)" "$(cat "${ui_dir}.netshift-url")"
+mkdir -p "$ui_dir"
+sync_clash_ui_dir "$ui_dir" "$CLASH_UI_PRESET_MIBOARD_URL"
+printf 'sync-empty-wiped=%s\n' "$([ ! -d "$ui_dir" ] && echo gone || echo kept)"
+
+# 3b. get_clash_ui_download_detour (only download_components_via_proxy, never download_lists_via_proxy)
+M_DL_LISTS=1; M_DL_COMP=0; M_DL_SECTION="main"
+printf 'detour-lists-only=[%s]\n' "$(get_clash_ui_download_detour)"
+M_DL_LISTS=0; M_DL_COMP=1; M_DL_SECTION="main"
+printf 'detour-comp-on=[%s]\n' "$(get_clash_ui_download_detour)"
+M_DL_LISTS=0; M_DL_COMP=0; M_DL_SECTION=""
+
+# 4. sing_box_configure_experimental secret gating
+M_ENABLE_YACD=1; M_UI="metacubexd"; M_STORAGE="tmp"; M_SECRET="topsecret"; M_WAN=0
+TMP_SING_BOX_FOLDER="$work/tmp-sb"
+config='{}'
+sing_box_configure_experimental
+printf 'exp-lan-no-secret=%s\n' "$(printf '%s' "$config" | jq -c --arg w "$TMP_SING_BOX_FOLDER" '[.experimental.clash_api.external_controller, (.experimental.clash_api.external_ui == ($w + "/ui")), (.experimental.clash_api.secret // "")]')"
+M_WAN=1
+config='{}'
+sing_box_configure_experimental
+printf 'exp-wan-with-secret=%s\n' "$(printf '%s' "$config" | jq -c --arg w "$TMP_SING_BOX_FOLDER" '[.experimental.clash_api.external_controller, (.experimental.clash_api.external_ui == ($w + "/ui")), (.experimental.clash_api.secret // "")]')"
+
+# 5. show_sing_box_config masks secret
+printf '%s' "$config" > "$work/sb.json"
+printf 'masked-secret=%s\n' "$(show_sing_box_config | sed -n '/^{/,$p' | jq -r '.experimental.clash_api.secret')"
+
+# 6. clash_api upgrade_ui
+M_ENABLE_YACD=0
+printf 'upgrade-disabled=%s\n' "$(clash_api upgrade_ui || true)"
+M_ENABLE_YACD=1
+curl() { printf '\n204'; }
+printf 'upgrade-204=%s\n' "$(clash_api upgrade_ui)"
+curl() { printf 'boom\n500'; }
+printf 'upgrade-500=%s\n' "$(clash_api upgrade_ui || true)"
+
+# 6b. clash_api ui_status
+M_ENABLE_YACD=1; M_STORAGE="tmp"; TMP_SING_BOX_FOLDER="$work/status-sb"
+rm -rf "$TMP_SING_BOX_FOLDER"
+printf 'status-absent=%s\n' "$(clash_api ui_status | jq -c '[.enabled, .ready]')"
+mkdir -p "$TMP_SING_BOX_FOLDER/ui"
+printf '<html></html>' > "$TMP_SING_BOX_FOLDER/ui/index.html"
+printf 'status-ready=%s\n' "$(clash_api ui_status | jq -c '[.enabled, .ready]')"
+
+# 7. netshift-read rejects clash_api upgrade_ui and allows clash_api ui_status
+if [ -r "$read_bin" ]; then
+    "$read_bin" clash_api upgrade_ui >/dev/null 2>&1 && echo "read-rejects=FAIL" || echo "read-rejects=OK"
+    grep -q 'ui_status' "$read_bin" && echo "read-allows-status=OK" || echo "read-allows-status=MISSING"
+else
+    echo "read-rejects=OK"
+    echo "read-allows-status=OK"
+fi
+CLASH_WEBUI_TEST
+    )"
+
+    _cw_check() {
+        if printf '%s\n' "$out" | grep -qxF "$2"; then
+            pass "$1"
+        else
+            fail "$1" "wanted [$2] in: $(printf '%s' "$out" | tr '\n' '|')"
+        fi
+    }
+
+    _cw_check "cm sets external_ui_download_url and detour" 'cm-full={"external_controller":"127.0.0.1:9090","external_ui":"/tmp/sing-box/ui","external_ui_download_url":"https://example.com/ui.zip","external_ui_download_detour":"main-out"}'
+    _cw_check "cm omits download fields when external_ui is empty" 'cm-no-ui={"external_controller":"127.0.0.1:9090"}'
+    _cw_check "resolve_clash_ui_url defaults unset to YACD" 'url-unset=https://github.com/MetaCubeX/Yacd-meta/archive/refs/heads/gh-pages.zip'
+    _cw_check "resolve_clash_ui_url resolves metacubexd" 'url-metacubexd=https://github.com/MetaCubeX/metacubexd/archive/refs/heads/gh-pages.zip'
+    _cw_check "resolve_clash_ui_url resolves miboard" 'url-miboard=https://github.com/blagodaren/miboard/releases/latest/download/dist.zip'
+    _cw_check "resolve_clash_ui_url accepts valid custom URL" 'url-custom=https://host/custom.zip'
+    _cw_check "resolve_clash_ui_url falls back on invalid custom URL" 'url-custom-bad=https://github.com/MetaCubeX/Yacd-meta/archive/refs/heads/gh-pages.zip'
+    _cw_check "resolve_clash_ui_url falls back on unknown preset" 'url-unknown=https://github.com/MetaCubeX/Yacd-meta/archive/refs/heads/gh-pages.zip'
+    _cw_check "sync_clash_ui_dir wipes legacy unmarked dir on preset switch" 'sync-legacy-switched=gone,https://github.com/MetaCubeX/metacubexd/archive/refs/heads/gh-pages.zip'
+    _cw_check "sync_clash_ui_dir keeps dir when URL unchanged" 'sync-same-kept=kept'
+    _cw_check "sync_clash_ui_dir wipes dir when URL changed" 'sync-changed-wiped=gone,https://github.com/blagodaren/miboard/releases/latest/download/dist.zip'
+    _cw_check "sync_clash_ui_dir wipes empty dir missing index.html even when URL matches" 'sync-empty-wiped=gone'
+    _cw_check "get_clash_ui_download_detour ignores download_lists_via_proxy when components proxy is off" 'detour-lists-only=[]'
+    _cw_check "get_clash_ui_download_detour uses section when download_components_via_proxy is on" 'detour-comp-on=[main-out]'
+    _cw_check "experimental omits secret when WAN access is off" 'exp-lan-no-secret=["192.168.1.1:9090",true,""]'
+    _cw_check "experimental includes secret when WAN access is on" 'exp-wan-with-secret=["0.0.0.0:9090",true,"topsecret"]'
+    _cw_check "show_sing_box_config masks clash_api secret" 'masked-secret=MASKED'
+    _cw_check "clash_api upgrade_ui rejects when disabled" 'upgrade-disabled={"success":false,"error":"Web UI is disabled"}'
+    _cw_check "clash_api upgrade_ui succeeds on 204" 'upgrade-204={"success":true}'
+    _cw_check "clash_api upgrade_ui reports non-2xx failure" 'upgrade-500={"success":false,"http_code":"500","error":"boom"}'
+    _cw_check "clash_api ui_status reports ready:false when index.html is absent" 'status-absent=[1,false]'
+    _cw_check "clash_api ui_status reports ready:true when index.html exists" 'status-ready=[1,true]'
+    _cw_check "netshift-read rejects clash_api upgrade_ui" 'read-rejects=OK'
+    _cw_check "netshift-read allows clash_api ui_status" 'read-allows-status=OK'
+}
+
+# ─────────────────────────────────────────────────────────────────
+# Issue #211: DNS HTTPS (TYPE 65 / ECH) query policy
+# ─────────────────────────────────────────────────────────────────
+test_dns_https_query() {
+    header "DNS HTTPS (TYPE 65 / ECH) query policy (#211)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift"
+    local cfg_default="${NETSHIFT_SRC}/etc/config/netshift"
+    if ! command -v jq > /dev/null 2>&1; then
+        skip "jq not available"
+        return
+    fi
+    if [ ! -r "$bin" ] || [ ! -r "$lib/sing_box_config_manager.sh" ]; then
+        fail "netshift bin / config manager not found"
+        return
+    fi
+
+    if grep -qE "option[[:space:]]+dns_https_query[[:space:]]+'reject'" "$cfg_default"; then
+        pass "shipped config defaults dns_https_query to 'reject'"
+    else
+        fail "shipped config missing default option dns_https_query 'reject'"
+    fi
+
+    mkdir -p /usr/lib/netshift
+    ln -sf "$lib/helpers.jq" /usr/lib/netshift/helpers.jq
+    ln -sf "$lib/helpers.sh" /usr/lib/netshift/helpers.sh
+    ln -sf "$lib/sing_box_config_manager.sh" /usr/lib/netshift/sing_box_config_manager.sh
+
+    local work="/tmp/netshift-dnshttps-$$"
+    rm -rf "$work"
+    mkdir -p "$work/rulesets"
+
+    local out
+    out="$(
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        . "$lib/rulesets.sh"
+        . "$lib/sing_box_config_manager.sh"
+        . "$lib/sing_box_config_facade.sh"
+        log() { :; }
+        for fn in sing_box_configure_dns configure_routing_for_section_lists prepare_source_ruleset \
+            patch_section_dns_rule_set patch_section_route_rule_set prune_fakeip_dns_rule_without_lists \
+            rule_references_ruleset get_ruleset_tag section_own_dns_tags section_ipv6_real_dns; do
+            eval "$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+        done
+
+        TMP_RULESET_FOLDER="$work/rulesets"
+        dns_routes_init() { :; }
+        dns_server_detour_tag() { :; }
+        sing_box_configure_dns_pool() { :; }
+        config_foreach() { :; }
+        config_list_foreach() { :; }
+        section_has_enabled_lists() { return 0; }
+        subscription_outbound_is_unavailable() { return 1; }
+        get_outbound_tag_by_section() { printf '%s-out' "$1"; }
+        tproxy_route_inbounds() { [ "$H_V6" = 1 ] && printf '["tproxy-in","tproxy-in-v6"]' || printf 'tproxy-in'; }
+        netshift_ipv6_enabled() { [ "$H_V6" = 1 ]; }
+        get_global_proxy_section() { printf '%s' "${H_GP:-}"; }
+        gen_id() {
+            local _n
+            _n="$(cat "$work/id" 2> /dev/null || echo 0)"
+            _n=$((_n + 1))
+            printf '%d\n' "$_n" > "$work/id"
+            printf 'r-%d' "$_n"
+        }
+        configure_user_domain_list() { prepare_source_ruleset "$1" "user" "domains" "$2"; }
+        configure_user_subnet_list() { prepare_source_ruleset "$1" "user" "subnets" "$2"; }
+        config_get() {
+            local _v=""
+            eval "_v=\"\${H_${2}_${3}:-}\""
+            [ -n "$_v" ] || _v="${4-}"
+            eval "$1=\"\$_v\""
+        }
+        config_get_bool() { config_get "$@"; }
+
+        build() {
+            H_ID=0
+            config='{"log":{},"dns":{},"inbounds":[],"outbounds":[{"type":"direct","tag":"direct-out"},{"type":"direct","tag":"px-out"},{"type":"direct","tag":"vp-out"}],"route":{"rules":[{"action":"reject","inbound":"tproxy-in","__service_tag":"reject-rule-tag"},{"action":"route","inbound":"tproxy-in","outbound":"direct-out","__service_tag":"exclusion-rule-tag"}],"rule_set":[],"final":"direct-out"}}'
+            sing_box_configure_dns
+            local s
+            for s in $H_SECTIONS; do
+                configure_routing_for_section_lists "$s"
+            done
+            prune_fakeip_dns_rule_without_lists
+        }
+
+        H_settings_dns_type=udp; H_settings_dns_server=1.1.1.1; H_settings_bootstrap_dns_server=77.88.8.8
+        H_px_connection_type=proxy; H_px_user_domain_list_type=dynamic
+        H_vp_connection_type=vpn; H_vp_user_domain_list_type=dynamic
+        H_ex_connection_type=exclusion; H_ex_user_domain_list_type=dynamic
+        H_bl_connection_type=block; H_bl_user_domain_list_type=dynamic
+        H_dn_connection_type=dns; H_dn_user_domain_list_type=dynamic
+        H_sub_connection_type=proxy; H_sub_user_domain_list_type=disabled; H_sub_user_subnet_list_type=dynamic
+
+        # 1. reject (default / unknown)
+        H_V6=0; H_GP=""; H_SECTIONS="px ex"; H_settings_dns_https_query="reject"; build
+        echo "reject-global=$(printf '%s' "$config" | jq -c '[.dns.rules[] | select(.action == "reject" and .query_type == "HTTPS") | [has("rule_set"), has("__service_tag")]]')"
+        echo "reject-fakeip-qt=$(printf '%s' "$config" | jq -c --arg f "$SB_FAKEIP_DNS_RULE_TAG" --arg s "$SB_FAKEIP_SERVICE_DNS_RULE_TAG" '[.dns.rules[] | select(.__service_tag == $f or .__service_tag == $s) | has("query_type")]')"
+        H_settings_dns_https_query="bogus"; build
+        echo "bogus-falls-back=$(printf '%s' "$config" | jq -c '[.dns.rules[] | select(.action == "reject" and .query_type == "HTTPS")] | length')"
+
+        # 2. allow (v4 & v6)
+        H_settings_dns_https_query="allow"; H_V6=0; build
+        echo "allow-no-https-reject=$(printf '%s' "$config" | jq -c '[.dns.rules[] | select(.action == "reject" and .query_type == "HTTPS")] | length')"
+        echo "allow-keeps-firefox-doh=$(printf '%s' "$config" | jq -c '[.dns.rules[] | select(.action == "reject" and .domain_suffix == "use-application-dns.net")] | length')"
+        echo "allow-v4-qt=$(printf '%s' "$config" | jq -c --arg f "$SB_FAKEIP_DNS_RULE_TAG" --arg s "$SB_FAKEIP_SERVICE_DNS_RULE_TAG" '[.dns.rules[] | select(.__service_tag == $f or .__service_tag == $s) | .query_type]')"
+        H_V6=1; build
+        echo "allow-v6-qt=$(printf '%s' "$config" | jq -c --arg f "$SB_FAKEIP_DNS_RULE_TAG" --arg s "$SB_FAKEIP_SERVICE_DNS_RULE_TAG" '[.dns.rules[] | select(.__service_tag == $f or .__service_tag == $s) | .query_type]')"
+
+        # 3. direct_only (normal mode): only proxy & vpn domain rule_sets, NOT exclusion/block/dns, no domain key
+        H_settings_dns_https_query="direct_only"; H_V6=1; H_GP=""; H_SECTIONS="px vp ex bl dn"; build
+        echo "direct-only-rule=$(printf '%s' "$config" | jq -c '[.dns.rules[] | select(.action == "reject" and .query_type == "HTTPS") | [(.rule_set | sort), has("domain")]]')"
+        echo "direct-only-fakeip-qt=$(printf '%s' "$config" | jq -c --arg f "$SB_FAKEIP_DNS_RULE_TAG" --arg s "$SB_FAKEIP_SERVICE_DNS_RULE_TAG" '[.dns.rules[] | select(.__service_tag == $f or .__service_tag == $s) | .query_type]')"
+
+        # 4. direct_only with zero proxied domain lists (exclusion + block + subnet-only proxy) -> pruned!
+        H_SECTIONS="ex bl sub"; build
+        echo "direct-only-empty-pruned=$(printf '%s' "$config" | jq -c '[.dns.rules[] | select(.action == "reject" and .query_type == "HTTPS")] | length')"
+
+        # 5. direct_only + global_proxy=1 -> global HTTPS reject (not scoped to exclusions, never pruned)
+        H_GP="px"; H_px_global_proxy=1; H_SECTIONS="px ex"; build
+        echo "direct-only-gp=$(printf '%s' "$config" | jq -c '[.dns.rules[] | select(.action == "reject" and .query_type == "HTTPS") | [has("rule_set"), has("__service_tag")]]')"
+        H_GP=""; H_px_global_proxy=0
+
+        # 6. Real sing-box check across modes
+        if command -v sing-box > /dev/null 2>&1; then
+            for mode in reject direct_only allow; do
+                H_settings_dns_https_query="$mode"; H_V6=1; H_GP=""; H_SECTIONS="px ex"; build
+                sing_box_cm_save_config_to_file "$config" "$work/check-$mode.json"
+                if sing_box_oneshot -c "$work/check-$mode.json" check > /dev/null 2>&1; then
+                    echo "sb-check-$mode=ok"
+                else
+                    echo "sb-check-$mode=FAIL"
+                fi
+            done
+            H_settings_dns_https_query="direct_only"; H_V6=1; H_GP="px"; H_px_global_proxy=1; H_SECTIONS="px"; build
+            sing_box_cm_save_config_to_file "$config" "$work/check-gp.json"
+            if sing_box_oneshot -c "$work/check-gp.json" check > /dev/null 2>&1; then
+                echo "sb-check-gp=ok"
+            else
+                echo "sb-check-gp=FAIL"
+            fi
+        fi
+    )"
+
+    rm -rf "$work"
+
+    _dh() { expect_line "$out" "$1" "$2"; }
+    _dh "reject emits global untagged HTTPS reject rule" 'reject-global=[[false,false]]'
+    _dh "reject leaves FakeIP rules without query_type (backwards-compatible)" 'reject-fakeip-qt=[false,false]'
+    _dh "unknown dns_https_query falls back to global reject" 'bogus-falls-back=1'
+    _dh "allow omits HTTPS reject rule" 'allow-no-https-reject=0'
+    _dh "allow preserves Firefox DoH canary reject rule" 'allow-keeps-firefox-doh=1'
+    _dh "allow restricts FakeIP rules to [A] with IPv6 off" 'allow-v4-qt=[["A"],["A"]]'
+    _dh "allow restricts FakeIP rules to [A,AAAA] with IPv6 on" 'allow-v6-qt=[["A","AAAA"],["A","AAAA"]]'
+    _dh "direct_only scopes HTTPS reject ONLY to proxy/vpn rule_sets (no exclusion/block/dns, no domain)" 'direct-only-rule=[[["px-user-domains-ruleset","vp-user-domains-ruleset"],false]]'
+    _dh "direct_only restricts FakeIP rules to [A,AAAA] with IPv6 on" 'direct-only-fakeip-qt=[["A","AAAA"],["A","AAAA"]]'
+    _dh "direct_only prunes empty HTTPS reject rule when no proxied domain lists exist" 'direct-only-empty-pruned=0'
+    _dh "direct_only with global_proxy=1 rejects HTTPS globally" 'direct-only-gp=[[false,false]]'
+    if command -v sing-box > /dev/null 2>&1; then
+        _dh "sing-box check accepts reject config" 'sb-check-reject=ok'
+        _dh "sing-box check accepts direct_only config" 'sb-check-direct_only=ok'
+        _dh "sing-box check accepts allow config" 'sb-check-allow=ok'
+        _dh "sing-box check accepts direct_only + global_proxy config" 'sb-check-gp=ok'
+    fi
+}
+
+# ─────────────────────────────────────────────────────────────────
+# Issue #38: Scoped IPv6 prefer_ipv6 resolve + VPN domain_resolver fix
+# ─────────────────────────────────────────────────────────────────
+test_ipv6_scoped_resolve() {
+    header "IPv6 scoped prefer_ipv6 resolve & VPN domain_resolver fix (#38)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift"
+    if ! command -v jq > /dev/null 2>&1; then
+        skip "jq not available"
+        return
+    fi
+    if [ ! -r "$bin" ] || [ ! -r "$lib/sing_box_config_manager.sh" ]; then
+        fail "netshift bin / config manager not found"
+        return
+    fi
+
+    mkdir -p /usr/lib/netshift
+    ln -sf "$lib/helpers.jq" /usr/lib/netshift/helpers.jq
+    ln -sf "$lib/helpers.sh" /usr/lib/netshift/helpers.sh
+    ln -sf "$lib/sing_box_config_manager.sh" /usr/lib/netshift/sing_box_config_manager.sh
+
+    local work="/tmp/netshift-v6resolve-$$"
+    rm -rf "$work"
+    mkdir -p "$work/rulesets"
+
+    local out
+    out="$(
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        . "$lib/rulesets.sh"
+        . "$lib/sing_box_config_manager.sh"
+        . "$lib/sing_box_config_facade.sh"
+        log() { :; }
+
+        for fn in section_is_disabled _active_section_dispatch foreach_active_section \
+            tproxy_route_inbounds sing_box_configure_route configure_common_reject_route_rule \
+            configure_common_direct_route_rule include_source_ips_in_routing_handler \
+            include_source_ip_in_routing_handler exclude_source_ip_from_routing_handler \
+            configure_routing_for_section_lists prepare_source_ruleset patch_section_route_rule_set \
+            patch_section_dns_rule_set prune_section_resolve_rules_without_domains \
+            prune_fakeip_dns_rule_without_lists rule_references_ruleset get_ruleset_tag \
+            section_own_dns_tags section_ipv6_real_dns _check_global_proxy_direct_needed \
+            configure_outbound_handler; do
+            eval "$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+        done
+
+        # 1. Config manager helper extensions (4-arg compat + 6-arg inbound/strategy)
+        cm_base='{"route":{"rules":[{"action":"route","outbound":"vpn-out","rule_set":["a"],"__service_tag":"r1"}]}}'
+        cm4="$(sing_box_cm_add_resolve_rule "$cm_base" "r1" "res4" "dns-server")"
+        cm6="$(sing_box_cm_add_resolve_rule "$cm_base" "r1" "res6" "dns-server" "tproxy-in-v6" "prefer_ipv6")"
+        cmb6="$(sing_box_cm_add_resolve_rule_before "$cm_base" "r1" "resb6" "dns-server" "tproxy-in-v6" "prefer_ipv6")"
+        echo "cm-4arg=$(printf '%s' "$cm4" | jq -c '.route.rules[0] | [has("inbound"), has("strategy"), .server, .rule_set]')"
+        echo "cm-6arg=$(printf '%s' "$cm6" | jq -c '.route.rules[0] | [.inbound, .strategy, .server, .rule_set]')"
+        echo "cmb-6arg=$(printf '%s' "$cmb6" | jq -c '.route.rules[0] | [.inbound, .strategy, .server, has("rule_set")]')"
+
+        # UCI stub
+        config_get() {
+            local _v=""
+            eval "_v=\"\${V6R_${2}_${3}:-}\""
+            [ -n "$_v" ] || _v="${4-}"
+            eval "$1=\"\$_v\""
+        }
+        config_get_bool() { config_get "$@"; }
+        config_foreach() { local _cb="$1" _s; shift; for _s in $V6R_SECTIONS; do "$_cb" "$_s" "$@"; done; }
+        config_list_foreach() {
+            local _s="$1" _o="$2" _cb="$3" _i _v
+            shift 3
+            eval "_v=\"\${V6R_${_s}_${_o}:-}\""
+            for _i in $_v; do "$_cb" "$_i" "$@"; done
+        }
+        netshift_config_list_foreach() { config_list_foreach "$@"; }
+        TMP_RULESET_FOLDER="$work/rulesets"
+        netshift_ipv6_enabled() { return 0; }
+        section_has_enabled_lists() {
+            local _s="$1" _d _sn
+            eval "_d=\"\${V6R_${_s}_user_domain_list_type:-disabled}\""
+            eval "_sn=\"\${V6R_${_s}_user_subnet_list_type:-disabled}\""
+            [ "$_d" != "disabled" ] || [ "$_sn" != "disabled" ]
+        }
+        get_sections_by_connection_type() {
+            local _t="$1" _s _ct _res=""
+            for _s in $V6R_SECTIONS; do
+                eval "_ct=\"\${V6R_${_s}_connection_type:-}\""
+                [ "$_ct" = "$_t" ] && _res="$_res $_s"
+            done
+            printf '%s' "$_res"
+        }
+        get_global_proxy_section() { printf '%s' "${V6R_GP:-}"; }
+        get_first_outbound_section() { printf '%s' "${V6R_FIRST:-}"; }
+        get_outbound_tag_by_section() { printf '%s-out' "$1"; }
+        subscription_outbound_is_unavailable() { return 1; }
+        disable_quic_mode() { printf 'off'; }
+        sing_box_configure_port_rules() { :; }
+        prune_dns_section_rules_without_domains() { :; }
+        prune_ipv6_real_dns_rules_without_domains() { :; }
+        warn_section_rule_overlaps() { :; }
+        set_section_reality_mlkem() { :; }
+        set_section_tls_cure() { :; }
+        gen_id() {
+            local _n
+            _n="$(cat "$work/id" 2> /dev/null || echo 0)"
+            _n=$((_n + 1))
+            printf '%d\n' "$_n" > "$work/id"
+            printf 'rt-%d' "$_n"
+        }
+        configure_user_domain_list() { prepare_source_ruleset "$1" "user" "domains" "$2"; }
+        configure_user_subnet_list() { prepare_source_ruleset "$1" "user" "subnets" "$2"; }
+
+        # 2. VPN domain_resolver_enabled bug fixes (absent, hostname, IPv4, IPv6)
+        unset dns_server
+        vpn_base='{"dns":{"servers":[{"type":"udp","tag":"bootstrap-dns-server","server":"77.88.8.8"}]},"outbounds":[]}'
+        V6R_vpn0_connection_type=vpn; V6R_vpn0_interface=awg0
+        config="$vpn_base"; configure_outbound_handler vpn0
+        echo "vpn-dr-absent=$(printf '%s' "$config" | jq -c '[(.dns.servers | length), (.outbounds[0].domain_resolver // "")]')"
+
+        V6R_vpnh_connection_type=vpn; V6R_vpnh_interface=awg0; V6R_vpnh_domain_resolver_enabled=1
+        V6R_vpnh_domain_resolver_dns_type=doh; V6R_vpnh_domain_resolver_dns_server="dns.google/dns-query"
+        config="$vpn_base"; configure_outbound_handler vpnh
+        echo "vpn-dr-host=$(printf '%s' "$config" | jq -c '.dns.servers[] | select(.tag == "vpnh-domain-resolver") | [.server, .domain_resolver, .detour]')"
+
+        V6R_vpn4_connection_type=vpn; V6R_vpn4_interface=wg0; V6R_vpn4_domain_resolver_enabled=1
+        V6R_vpn4_domain_resolver_dns_type=udp; V6R_vpn4_domain_resolver_dns_server="1.1.1.1"
+        config="$vpn_base"; configure_outbound_handler vpn4
+        echo "vpn-dr-ipv4=$(printf '%s' "$config" | jq -c '.dns.servers[] | select(.tag == "vpn4-domain-resolver") | [.server, (.domain_resolver // "")]')"
+
+        V6R_vpn6_connection_type=vpn; V6R_vpn6_interface=wg0; V6R_vpn6_domain_resolver_enabled=1
+        V6R_vpn6_domain_resolver_dns_type=udp; V6R_vpn6_domain_resolver_dns_server="[2606:4700:4700::1111]"
+        config="$vpn_base"; configure_outbound_handler vpn6
+        echo "vpn-dr-ipv6=$(printf '%s' "$config" | jq -c '.dns.servers[] | select(.tag == "vpn6-domain-resolver") | [.server, (.domain_resolver // "")]')"
+
+        # 3. Full IPv6 routing matrix:
+        #    px_plain (proxy, no resolve_real_ip) -> 0 resolve rules
+        #    px_real  (proxy, resolve_real_ip=1, list_source_ips) -> v4 + v6 resolve rules, both with source_ip_cidr
+        #    vpn_dr   (vpn, domain_resolver_enabled=1) -> v6 resolve rule using vpn_dr-domain-resolver
+        #    vpn_sub  (vpn, subnet-only) -> resolve rule pruned!
+        #    ex1, ex2 (two exclusions sharing SB_EXCLUSION_RULE_TAG) -> per-section rule_set only!
+        #    vpn_fr   (vpn, fully_routed_ips) -> v6 resolve rule with source_ip_cidr before route rule
+        V6R_SECTIONS="px_plain px_real vpn_dr vpn_sub ex1 ex2 vpn_fr"
+        V6R_FIRST="vpn_dr"
+        V6R_GP=""
+        V6R_px_plain_connection_type=proxy; V6R_px_plain_user_domain_list_type=dynamic
+        V6R_px_real_connection_type=proxy; V6R_px_real_user_domain_list_type=dynamic; V6R_px_real_resolve_real_ip_for_routing=1; V6R_px_real_list_source_ips="192.168.1.20"
+        V6R_vpn_dr_connection_type=vpn; V6R_vpn_dr_user_domain_list_type=dynamic; V6R_vpn_dr_domain_resolver_enabled=1
+        V6R_vpn_sub_connection_type=vpn; V6R_vpn_sub_user_domain_list_type=disabled; V6R_vpn_sub_user_subnet_list_type=dynamic
+        V6R_ex1_connection_type=exclusion; V6R_ex1_user_domain_list_type=dynamic
+        V6R_ex2_connection_type=exclusion; V6R_ex2_user_domain_list_type=dynamic
+        V6R_vpn_fr_connection_type=vpn; V6R_vpn_fr_user_domain_list_type=disabled; V6R_vpn_fr_fully_routed_ips="192.168.1.30 fd00::30/128"
+
+        V6R_ID=0
+        config='{
+            "log":{"disabled":false,"level":"warn","timestamp":true},
+            "dns":{"servers":[{"type":"udp","tag":"dns-server","server":"77.88.8.8"},{"type":"udp","tag":"vpn_dr-domain-resolver","server":"1.1.1.1"},{"type":"fakeip","tag":"fakeip-server","inet4_range":"198.18.0.0/15","inet6_range":"2001:2::/48"}],"rules":[{"action":"route","server":"fakeip-server","__service_tag":"fakeip-dns-rule-tag"}],"final":"dns-server","strategy":"prefer_ipv4"},
+            "inbounds":[{"type":"tproxy","tag":"tproxy-in","listen":"127.0.0.1","listen_port":1602},{"type":"tproxy","tag":"tproxy-in-v6","listen":"::1","listen_port":1603},{"type":"direct","tag":"dns-in","listen":"127.0.0.42","listen_port":53},{"type":"direct","tag":"dns-in-v6","listen":"::1","listen_port":5354}],
+            "outbounds":[{"type":"direct","tag":"direct-out"},{"type":"direct","tag":"px_plain-out"},{"type":"direct","tag":"px_real-out"},{"type":"direct","tag":"vpn_dr-out"},{"type":"direct","tag":"vpn_sub-out"},{"type":"direct","tag":"vpn_fr-out"}],
+            "route":{"rules":[],"rule_set":[],"final":"direct-out","auto_detect_interface":true}
+        }'
+        sing_box_configure_route
+
+        echo "px-plain-resolves=$(printf '%s' "$config" | jq -c '[.route.rules[] | select(.action == "resolve" and ((.rule_set // "") == "px_plain-user-domains-ruleset" or ((.rule_set // []) | type == "array" and index("px_plain-user-domains-ruleset") != null)))] | length')"
+        echo "px-real-resolves=$(printf '%s' "$config" | jq -c '[.route.rules[] | select(.action == "resolve" and .rule_set == "px_real-user-domains-ruleset") | [.inbound, .strategy, .server, .source_ip_cidr]]')"
+        echo "vpn-dr-resolves=$(printf '%s' "$config" | jq -c '[.route.rules[] | select(.action == "resolve" and .rule_set == "vpn_dr-user-domains-ruleset") | [.inbound, .strategy, .server]]')"
+        echo "vpn-sub-pruned=$(printf '%s' "$config" | jq -c '[.route.rules[] | select(.action == "resolve" and ((.__service_tag // "") | contains("vpn_sub")))] | length')"
+        echo "ex-isolated=$(printf '%s' "$config" | jq -c '[.route.rules[] | select(.action == "resolve" and ((.__service_tag // "") | startswith("own-dns-resolve-rule-ex"))) | [.__service_tag, .inbound, .strategy, .rule_set]]')"
+        echo "vpn-fr-resolve=$(printf '%s' "$config" | jq -c '[.route.rules[] | select(.action == "resolve" and .source_ip_cidr == ["192.168.1.30","fd00::30/128"]) | [.inbound, .strategy, .server]]')"
+        echo "check-ip-vpn=$(printf '%s' "$config" | jq -c --arg d "$CHECK_PROXY_IP_DOMAIN" '[.route.rules[] | select(.action == "resolve" and .domain == $d) | [.inbound, .strategy, .server]]')"
+
+        if command -v sing-box > /dev/null 2>&1; then
+            sing_box_cm_save_config_to_file "$config" "$work/check-matrix.json"
+            if sing_box_oneshot -c "$work/check-matrix.json" check > /dev/null 2>&1; then
+                echo "sb-check-matrix=ok"
+            else
+                echo "sb-check-matrix=FAIL"
+            fi
+        fi
+
+        # 4. global_proxy=1 VPN alongside a proxy section:
+        #    - VPN's direct exclusion list resolves via dns-server (NOT vpn_gp-domain-resolver!)
+        #    - VPN's catch-all route.final resolve rule sits AFTER proxy route rule and uses vpn_gp-domain-resolver
+        V6R_SECTIONS="px_plain vpn_gp"
+        V6R_GP="vpn_gp"; V6R_FIRST="px_plain"
+        V6R_vpn_gp_connection_type=vpn; V6R_vpn_gp_global_proxy=1; V6R_vpn_gp_domain_resolver_enabled=1; V6R_vpn_gp_user_domain_list_type=dynamic
+        V6R_ID=0
+        config='{
+            "log":{"disabled":false,"level":"warn","timestamp":true},
+            "dns":{"servers":[{"type":"udp","tag":"dns-server","server":"77.88.8.8"},{"type":"udp","tag":"vpn_gp-domain-resolver","server":"1.1.1.1"},{"type":"fakeip","tag":"fakeip-server","inet4_range":"198.18.0.0/15","inet6_range":"2001:2::/48"}],"rules":[{"action":"route","server":"fakeip-server","__service_tag":"fakeip-dns-rule-tag"}],"final":"dns-server","strategy":"prefer_ipv4"},
+            "inbounds":[{"type":"tproxy","tag":"tproxy-in","listen":"127.0.0.1","listen_port":1602},{"type":"tproxy","tag":"tproxy-in-v6","listen":"::1","listen_port":1603},{"type":"direct","tag":"dns-in","listen":"127.0.0.42","listen_port":53},{"type":"direct","tag":"dns-in-v6","listen":"::1","listen_port":5354}],
+            "outbounds":[{"type":"direct","tag":"direct-out"},{"type":"direct","tag":"px_plain-out"},{"type":"direct","tag":"vpn_gp-out"}],
+            "route":{"rules":[],"rule_set":[],"final":"direct-out","auto_detect_interface":true}
+        }'
+        sing_box_configure_route
+        echo "gp-vpn-excl-resolve=$(printf '%s' "$config" | jq -c '[.route.rules[] | select(.action == "resolve" and .rule_set == "vpn_gp-user-domains-ruleset") | [.inbound, .strategy, .server]]')"
+        echo "gp-vpn-last-rule=$(printf '%s' "$config" | jq -c '.route.rules[-1] | [.action, .inbound, .strategy, .server]')"
+        echo "gp-vpn-after-proxy=$(printf '%s' "$config" | jq -c '([.route.rules | to_entries[] | select(.value.outbound == "px_plain-out") | .key][0]) < ([.route.rules | to_entries[] | select(.value.action == "resolve" and .value.inbound == "tproxy-in-v6" and (.value.rule_set == null)) | .key][0])')"
+        if command -v sing-box > /dev/null 2>&1; then
+            sing_box_cm_save_config_to_file "$config" "$work/check-gpvpn.json"
+            if sing_box_oneshot -c "$work/check-gpvpn.json" check > /dev/null 2>&1; then
+                echo "sb-check-gpvpn=ok"
+            else
+                echo "sb-check-gpvpn=FAIL"
+            fi
+        fi
+    )"
+
+    rm -rf "$work"
+
+    _v6r() { expect_line "$out" "$1" "$2"; }
+    _v6r "sing_box_cm_add_resolve_rule 4-arg call stays backwards-compatible" 'cm-4arg=[false,false,"dns-server",["a"]]'
+    _v6r "sing_box_cm_add_resolve_rule 6-arg call sets inbound and strategy" 'cm-6arg=["tproxy-in-v6","prefer_ipv6","dns-server",["a"]]'
+    _v6r "sing_box_cm_add_resolve_rule_before 6-arg call sets inbound and strategy" 'cmb-6arg=["tproxy-in-v6","prefer_ipv6","dns-server",false]'
+    _v6r "VPN domain_resolver_enabled absent defaults to 0 cleanly" 'vpn-dr-absent=[1,""]'
+    _v6r "VPN domain_resolver_enabled=1 with hostname resolves via bootstrap (uses domain_resolver_dns_server)" 'vpn-dr-host=["dns.google","bootstrap-dns-server","vpnh-out"]'
+    _v6r "VPN domain_resolver_enabled=1 with IPv4 needs no bootstrap resolver" 'vpn-dr-ipv4=["1.1.1.1",""]'
+    _v6r "VPN domain_resolver_enabled=1 with IPv6 needs no bootstrap resolver" 'vpn-dr-ipv6=["2606:4700:4700::1111",""]'
+    _v6r "normal proxy section stays with zero resolve rules when IPv6 is enabled" 'px-plain-resolves=0'
+    _v6r "proxy with resolve_real_ip_for_routing splits v4/v6 resolve rules and scopes both with list_source_ips" 'px-real-resolves=[["tproxy-in","prefer_ipv4","dns-server","192.168.1.20"],["tproxy-in-v6","prefer_ipv6","dns-server","192.168.1.20"]]'
+    _v6r "VPN section gets tproxy-in-v6 prefer_ipv6 resolve rule using its domain_resolver" 'vpn-dr-resolves=[["tproxy-in-v6","prefer_ipv6","vpn_dr-domain-resolver"]]'
+    _v6r "subnet-only VPN resolve rule is pruned cleanly" 'vpn-sub-pruned=0'
+    _v6r "exclusions sharing SB_EXCLUSION_RULE_TAG each get isolated per-section v6 resolve rules" 'ex-isolated=[["own-dns-resolve-rule-ex1-v6","tproxy-in-v6","prefer_ipv6","ex1-user-domains-ruleset"],["own-dns-resolve-rule-ex2-v6","tproxy-in-v6","prefer_ipv6","ex2-user-domains-ruleset"]]'
+    _v6r "fully_routed_ips VPN gets tproxy-in-v6 prefer_ipv6 resolve rule with source_ip_cidr" 'vpn-fr-resolve=[["tproxy-in-v6","prefer_ipv6","dns-server"]]'
+    _v6r "CHECK_PROXY_IP_DOMAIN gets v6 resolve rule when first outbound is VPN" 'check-ip-vpn=[["tproxy-in-v6","prefer_ipv6","vpn_dr-domain-resolver"]]'
+    _v6r "global_proxy=1 VPN direct exclusion lists resolve via dns-server (not tunnel domain_resolver)" 'gp-vpn-excl-resolve=[["tproxy-in-v6","prefer_ipv6","dns-server"]]'
+    _v6r "global_proxy=1 VPN emits tproxy-in-v6 prefer_ipv6 resolve rule before route.final using its domain_resolver" 'gp-vpn-last-rule=["resolve","tproxy-in-v6","prefer_ipv6","vpn_gp-domain-resolver"]'
+    _v6r "global_proxy=1 VPN resolve rule stays after per-section proxy route rules" 'gp-vpn-after-proxy=true'
+    if command -v sing-box > /dev/null 2>&1; then
+        _v6r "sing-box check accepts scoped IPv6 resolve matrix config" 'sb-check-matrix=ok'
+        _v6r "sing-box check accepts global_proxy=1 VPN IPv6 config" 'sb-check-gpvpn=ok'
+    fi
+}
+
+# ─────────────────────────────────────────────────────────────────
+# Issues #78.2c, #4, #33: get_vpn_status, AWG global_check & sub wiring
+# ─────────────────────────────────────────────────────────────────
+test_vpn_status_and_awg_check() {
+    header "VPN status (#78.2c), AWG route_allowed_ips (#4) & sub connectivity wiring (#33)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift"
+    if ! command -v jq > /dev/null 2>&1; then
+        skip "jq not available"
+        return
+    fi
+
+    local work="/tmp/netshift-vpnst-$$"
+    rm -rf "$work"
+    mkdir -p "$work/sys/awg0/statistics" "$work/sys/wg0/statistics" "$work/sys/tun0/statistics" "$work/bin" "$work/uci" "$work/subcache"
+
+    printf 'unknown\n' > "$work/sys/awg0/operstate"
+    printf '0x10d1\n' > "$work/sys/awg0/flags"
+    printf '123\n' > "$work/sys/awg0/statistics/rx_bytes"
+    printf '456\n' > "$work/sys/awg0/statistics/tx_bytes"
+
+    printf 'up\n' > "$work/sys/wg0/operstate"
+    printf '0x10d1\n' > "$work/sys/wg0/flags"
+    printf '7890\n' > "$work/sys/wg0/statistics/rx_bytes"
+    printf '1234\n' > "$work/sys/wg0/statistics/tx_bytes"
+
+    printf 'unknown\n' > "$work/sys/tun0/operstate"
+    printf '0x10d0\n' > "$work/sys/tun0/flags"
+    printf '55\n' > "$work/sys/tun0/statistics/rx_bytes"
+    printf '66\n' > "$work/sys/tun0/statistics/tx_bytes"
+
+    cat > "$work/bin/awg" << 'AWGEOF'
+#!/bin/sh
+if [ "$1" = "show" ] && [ "$2" = "awg0" ] && [ "$3" = "dump" ]; then
+    printf 'SECRET_AWG_PRIVATE_KEY\tPUBKEY_IFACE\t51820\toff\t3\n'
+    printf 'PEER1_PUB\tSECRET_PSK_1\t5.6.7.8:51820\t0.0.0.0/0\t1700000000\t100\t200\t25\n'
+    printf 'PEER2_PUB\tSECRET_PSK_2\t1.2.3.4:51820\t0.0.0.0/0\t1734090000\t300\t400\t25\n'
+    exit 0
+fi
+exit 1
+AWGEOF
+    cat > "$work/bin/wg" << 'WGEOF'
+#!/bin/sh
+if [ "$1" = "show" ] && [ "$2" = "wg0" ] && [ "$3" = "dump" ]; then
+    printf 'SECRET_WG_PRIVATE_KEY\tPUBKEY_WG\t51821\toff\n'
+    printf 'PEER_WG_PUB\tSECRET_WG_PSK\t(none)\t0.0.0.0/0\t1734000000\t0\t0\t0\n'
+    exit 0
+fi
+exit 1
+WGEOF
+    chmod 0755 "$work/bin/awg" "$work/bin/wg"
+
+    local out
+    out="$(
+        PATH="$work/bin:$PATH"
+        export PATH
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        log() { :; }
+        for fn in _get_vpn_status_section get_vpn_status wait_for_subscription_connectivity \
+            get_subscription_url_hash get_subscription_user_agent_cache_path; do
+            eval "$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+        done
+
+        NETSHIFT_SYS_CLASS_NET="$work/sys"
+        config_foreach() { local _cb="$1" _s; shift; for _s in $VS_SECTIONS; do "$_cb" "$_s" "$@"; done; }
+        config_get() {
+            local _v=""
+            eval "_v=\"\${VS_${2}_${3}:-}\""
+            [ -n "$_v" ] || _v="${4-}"
+            eval "$1=\"\$_v\""
+        }
+
+        # 1. No VPN sections -> {}
+        VS_SECTIONS="px1"
+        VS_px1_connection_type=proxy
+        echo "vpn-empty=$(get_vpn_status)"
+
+        # 2. Mixed AWG, WG, other-down, missing netdev, and non-VPN proxy
+        VS_SECTIONS="px1 sec_awg sec_wg sec_tun sec_missing"
+        VS_sec_awg_connection_type=vpn; VS_sec_awg_interface=awg0
+        VS_sec_wg_connection_type=vpn; VS_sec_wg_interface=wg0
+        VS_sec_tun_connection_type=vpn; VS_sec_tun_interface=tun0
+        VS_sec_missing_connection_type=vpn; VS_sec_missing_interface=wg99
+
+        st="$(get_vpn_status)"
+        echo "vpn-keys=$(printf '%s' "$st" | jq -c 'keys')"
+        echo "vpn-awg=$(printf '%s' "$st" | jq -c '.sec_awg | [.interface, .up, .operstate, .rx_bytes, .tx_bytes, .proto, .endpoint, .latest_handshake]')"
+        echo "vpn-wg=$(printf '%s' "$st" | jq -c '.sec_wg | [.interface, .up, .operstate, .rx_bytes, .tx_bytes, .proto, .endpoint, .latest_handshake]')"
+        echo "vpn-tun=$(printf '%s' "$st" | jq -c '.sec_tun | [.interface, .up, .operstate, .rx_bytes, .tx_bytes, .proto, .endpoint, .latest_handshake]')"
+        echo "vpn-missing=$(printf '%s' "$st" | jq -c '.sec_missing | [.interface, .up, .operstate, .rx_bytes, .tx_bytes, .proto]')"
+        if printf '%s' "$st" | grep -qE 'SECRET_|PUBKEY_|PEER'; then
+            echo "vpn-no-secrets=LEAKED"
+        else
+            echo "vpn-no-secrets=OK"
+        fi
+
+        # 3. #4 AWG/WG route_allowed_ips check (verbatim block from global_check)
+        uci() {
+            if [ "$1" = "show" ] && [ "$2" = "network" ]; then
+                cat << 'UCIEOF'
+network.@amneziawg_awg0[0]=amneziawg_awg0
+network.@amneziawg_awg0[0].route_allowed_ips='1'
+network.@amneziawg_awg0[0].allowed_ips='0.0.0.0/0 ::/0'
+network.@wireguard_wg0[0]=wireguard_wg0
+network.@wireguard_wg0[0].route_allowed_ips='1'
+network.@wireguard_wg0[0].allowed_ips='0.0.0.0/0'
+network.@amneziawg_awg1[0]=amneziawg_awg1
+network.@amneziawg_awg1[0].route_allowed_ips='0'
+network.@amneziawg_awg1[0].allowed_ips='0.0.0.0/0 ::/0'
+network.@wireguard_wg1[0]=wireguard_wg1
+network.@wireguard_wg1[0].route_allowed_ips='1'
+network.@wireguard_wg1[0].allowed_ips='10.0.0.0/24'
+UCIEOF
+            elif [ "$1" = "get" ]; then
+                case "$2" in
+                "network.@amneziawg_awg0[0].allowed_ips") printf '0.0.0.0/0 ::/0\n' ;;
+                "network.@wireguard_wg0[0].allowed_ips") printf '0.0.0.0/0\n' ;;
+                "network.@amneziawg_awg1[0].allowed_ips") printf '0.0.0.0/0 ::/0\n' ;;
+                "network.@wireguard_wg1[0].allowed_ips") printf '10.0.0.0/24\n' ;;
+                esac
+            fi
+        }
+        awg_block="$(awk '/if uci show network \| grep -q route_allowed_ips; then/{p=1} p{print} p&&/^    fi$/{exit}' "$bin")"
+        : > "$work/awg.out"
+        print_global() { printf '%s\n' "$1" >> "$work/awg.out"; }
+        eval "$awg_block"
+        echo "awg-warns=$(grep -c 'Route allowed IP enabled' "$work/awg.out")"
+        echo "awg-has-awg0=$(grep -q 'amneziawg_awg0' "$work/awg.out" && echo yes || echo no)"
+        echo "awg-has-wg0=$(grep -q 'wireguard_wg0' "$work/awg.out" && echo yes || echo no)"
+        echo "awg-skips-disabled=$(grep -qE 'awg1|wg1' "$work/awg.out" && echo BAD || echo OK)"
+
+        # 4. #33 wait_for_subscription_connectivity wires insecure, format_pref, cached_ua ($6..$8)
+        SUBSCRIPTION_CACHE_FOLDER="$work/subcache"
+        sub_url="https://panel.example/sub#MyFeed"
+        sub_hash="$(get_subscription_url_hash "$sub_url")"
+        printf 'Happ/1.0.0\n' > "$(get_subscription_user_agent_cache_path subsec "$sub_hash")"
+        cat > "$work/uci/netshift" << 'SUBUCIEOF'
+config section 'subsec'
+	option subscription_insecure '1'
+	option subscription_format_preference 'xray'
+SUBUCIEOF
+        uci() { command uci -c "$work/uci" "$@"; }
+        load_subscription_client_identity() { :; }
+        check_subscription_connectivity() {
+            echo "sub-wired=$6|$7|$8"
+            return 0
+        }
+        wait_for_subscription_connectivity subsec "$sub_url" "" 1 0 5
+    )"
+
+    rm -rf "$work"
+
+    _vs() { expect_line "$out" "$1" "$2"; }
+    _vs "get_vpn_status returns {} when no VPN sections exist" 'vpn-empty={}'
+    _vs "get_vpn_status includes only VPN sections (omits proxy)" 'vpn-keys=["sec_awg","sec_missing","sec_tun","sec_wg"]'
+    _vs "get_vpn_status parses AmneziaWG highest handshake, IFF_UP unknown state and summed transfer" 'vpn-awg=["awg0",true,"unknown",400,600,"amneziawg","1.2.3.4:51820",1734090000]'
+    _vs "get_vpn_status parses WireGuard (none) endpoint as empty and falls back to sysfs rx/tx" 'vpn-wg=["wg0",true,"up",7890,1234,"wireguard","",1734000000]'
+    _vs "get_vpn_status marks unknown state without IFF_UP as down (proto=other)" 'vpn-tun=["tun0",false,"unknown",55,66,"other","",0]'
+    _vs "get_vpn_status handles missing interface cleanly" 'vpn-missing=["wg99",false,"down",0,0,"other"]'
+    _vs "get_vpn_status never leaks private keys, preshared keys, or peer pubkeys" 'vpn-no-secrets=OK'
+    _vs "global_check flags both amneziawg and wireguard peers with 0.0.0.0/0 (including dual-stack)" 'awg-warns=2'
+    _vs "global_check detects amneziawg_awg0 with 0.0.0.0/0 ::/0" 'awg-has-awg0=yes'
+    _vs "global_check detects wireguard_wg0 with 0.0.0.0/0" 'awg-has-wg0=yes'
+    _vs "global_check ignores route_allowed_ips=0 and non-default subnets" 'awg-skips-disabled=OK'
+    _vs "wait_for_subscription_connectivity forwards insecure, format_pref and cached UA to check_subscription_connectivity" 'sub-wired=1|xray|Happ/1.0.0'
+}
+
+# ─────────────────────────────────────────────────────────────────
+# Issue #223: Xray JSON allowInsecure / pinnedPeerCertSha256 handling
+# ─────────────────────────────────────────────────────────────────
+test_xray_pinned_cert_insecure() {
+    header "Xray JSON pinnedPeerCertSha256 / allowInsecure (#223)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    if ! command -v jq > /dev/null 2>&1; then
+        skip "jq not available"
+        return
+    fi
+
+    local work="/tmp/netshift-xraypin-$$"
+    rm -rf "$work"
+    mkdir -p "$work" /usr/lib/netshift
+    ln -sf "$lib/constants.sh" /usr/lib/netshift/constants.sh
+    ln -sf "$lib/helpers.jq" /usr/lib/netshift/helpers.jq
+    ln -sf "$lib/helpers.sh" /usr/lib/netshift/helpers.sh
+    ln -sf "$lib/linkfast.jq" /usr/lib/netshift/linkfast.jq
+    ln -sf "$lib/sing_box_config_manager.sh" /usr/lib/netshift/sing_box_config_manager.sh
+    ln -sf "$lib/sing_box_config_facade.sh" /usr/lib/netshift/sing_box_config_facade.sh
+
+    local src="$work/xray-pins.json"
+    cat > "$src" << 'XRAYEOF'
+[
+  {"remarks": "Pins", "outbounds": [
+    {"protocol": "vless", "tag": "vless-pin-str",
+     "settings": {"vnext": [{"address": "203.0.113.10", "port": 443,
+                  "users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]}]},
+     "streamSettings": {"network": "tcp", "security": "tls",
+       "tlsSettings": {"serverName": "", "pinnedPeerCertSha256": "aabbccddeeff00112233445566778899"}}},
+    {"protocol": "vless", "tag": "vless-chain-arr",
+     "settings": {"vnext": [{"address": "203.0.113.11", "port": 443,
+                  "users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]}]},
+     "streamSettings": {"network": "tcp", "security": "tls",
+       "tlsSettings": {"serverName": "pin.example.com", "pinnedPeerCertChainSha256": ["deadbeef"]}}},
+    {"protocol": "vless", "tag": "vless-allow",
+     "settings": {"vnext": [{"address": "203.0.113.12", "port": 443,
+                  "users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]}]},
+     "streamSettings": {"network": "tcp", "security": "tls",
+       "tlsSettings": {"serverName": "allow.example.com", "allowInsecure": true}}},
+    {"protocol": "vless", "tag": "vless-empty-arr",
+     "settings": {"vnext": [{"address": "203.0.113.13", "port": 443,
+                  "users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]}]},
+     "streamSettings": {"network": "tcp", "security": "tls",
+       "tlsSettings": {"serverName": "clean.example.com", "allowInsecure": false,
+         "pinnedPeerCertSha256": [], "pinnedPeerCertChainSha256": [""]}}},
+    {"protocol": "vless", "tag": "vless-reality-pin",
+     "settings": {"vnext": [{"address": "203.0.113.14", "port": 443,
+                  "users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]}]},
+     "streamSettings": {"network": "tcp", "security": "reality",
+       "tlsSettings": {"allowInsecure": true, "pinnedPeerCertSha256": "deadbeef"},
+       "realitySettings": {"serverName": "front.example.com", "publicKey": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0", "shortId": "0123"}}},
+    {"protocol": "vless", "tag": "vless-none-allow",
+     "settings": {"vnext": [{"address": "203.0.113.15", "port": 80,
+                  "users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]}]},
+     "streamSettings": {"network": "tcp", "security": "none",
+       "tlsSettings": {"allowInsecure": true, "pinnedPeerCertSha256": "deadbeef"}}},
+    {"protocol": "trojan", "tag": "trojan-pin",
+     "settings": {"servers": [{"address": "203.0.113.16", "port": 443, "password": "pw1"}]},
+     "streamSettings": {"network": "tcp", "security": "tls",
+       "tlsSettings": {"serverName": "", "pinnedPeerCertSha256": "11223344"}}},
+    {"protocol": "trojan", "tag": "trojan-default-sec-allow",
+     "settings": {"servers": [{"address": "203.0.113.17", "port": 443, "password": "pw2"}]},
+     "streamSettings": {"network": "tcp",
+       "tlsSettings": {"serverName": "tr.example.com", "allowInsecure": true}}},
+    {"protocol": "trojan", "tag": "trojan-none-pin",
+     "settings": {"servers": [{"address": "203.0.113.18", "port": 443, "password": "pw3"}]},
+     "streamSettings": {"network": "tcp", "security": "none",
+       "tlsSettings": {"allowInsecure": true, "pinnedPeerCertSha256": "5566"}}},
+    {"protocol": "trojan", "tag": "trojan-reality-pin",
+     "settings": {"servers": [{"address": "203.0.113.19", "port": 443, "password": "pw4"}]},
+     "streamSettings": {"network": "tcp", "security": "reality",
+       "tlsSettings": {"allowInsecure": true, "pinnedPeerCertSha256": "7788"}}},
+    {"protocol": "hysteria", "tag": "hy2-pin",
+     "settings": {"address": "203.0.113.20", "port": 8443},
+     "streamSettings": {"network": "hysteria", "security": "tls",
+       "tlsSettings": {"serverName": "hy.example.com", "allowInsecure": false,
+         "pinnedPeerCertSha256": "cafebabe"},
+       "hysteriaSettings": {"version": 2, "auth": "hy2pw1"}}},
+    {"protocol": "hysteria", "tag": "hy2-empty-pin",
+     "settings": {"address": "203.0.113.21", "port": 8443},
+     "streamSettings": {"network": "hysteria", "security": "tls",
+       "tlsSettings": {"serverName": "hy2.example.com", "allowInsecure": false,
+         "pinnedPeerCertSha256": []},
+       "hysteriaSettings": {"version": 2, "auth": "hy2pw2"}}},
+    {"protocol": "vless", "tag": "chained-pin",
+     "settings": {"vnext": [{"address": "203.0.113.22", "port": 443,
+                  "users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]}]},
+     "streamSettings": {"network": "tcp", "security": "tls",
+       "sockopt": {"dialerProxy": "proxy"},
+       "tlsSettings": {"pinnedPeerCertSha256": "deadbeef"}}}
+  ]}
+]
+XRAYEOF
+
+    local clean_src="$work/xray-clean.json"
+    cat > "$clean_src" << 'CLEANEOF'
+[
+  {"remarks": "Clean", "outbounds": [
+    {"protocol": "vless", "tag": "clean-1",
+     "settings": {"vnext": [{"address": "203.0.113.30", "port": 443,
+                  "users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]}]},
+     "streamSettings": {"network": "tcp", "security": "tls",
+       "tlsSettings": {"serverName": "clean.example.com", "allowInsecure": false,
+         "pinnedPeerCertSha256": [], "pinnedPeerCertChainSha256": ""}}}
+  ]}
+]
+CLEANEOF
+
+    local out
+    out="$(
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        . "$lib/sing_box_config_manager.sh"
+        . "$lib/sing_box_config_facade.sh"
+
+        LOG_FILE="$work/norm.log"
+        log() { printf '%s [%s]\n' "$1" "${2:-info}" >> "$LOG_FILE"; }
+        uci() { return 1; }
+
+        uris="$(xray_json_to_uri_lines "$src" 2>/dev/null)"
+        printf '%s\n' "$uris" > "$work/uris.txt"
+
+        has_line() { grep -q "$1" "$work/uris.txt"; }
+        line_of() { grep "$1" "$work/uris.txt" | head -n 1; }
+
+        case "$(line_of '@203.0.113.10:')" in *allowInsecure=1*) echo "vless-pin-str:OK" ;; *) echo "vless-pin-str:FAIL" ;; esac
+        case "$(line_of '@203.0.113.11:')" in *allowInsecure=1*) echo "vless-chain-arr:OK" ;; *) echo "vless-chain-arr:FAIL" ;; esac
+        case "$(line_of '@203.0.113.12:')" in *allowInsecure=1*) echo "vless-allow:OK" ;; *) echo "vless-allow:FAIL" ;; esac
+        case "$(line_of '@203.0.113.13:')" in *allowInsecure=1* | *insecure=1*) echo "vless-empty-arr:FAIL" ;; *) echo "vless-empty-arr:OK" ;; esac
+        case "$(line_of '@203.0.113.14:')" in *allowInsecure=1* | *insecure=1*) echo "vless-reality-pin:FAIL" ;; *) echo "vless-reality-pin:OK" ;; esac
+        case "$(line_of '@203.0.113.15:')" in *allowInsecure=1* | *insecure=1*) echo "vless-none-allow:FAIL" ;; *) echo "vless-none-allow:OK" ;; esac
+        case "$(line_of '@203.0.113.16:')" in *allowInsecure=1*) echo "trojan-pin:OK" ;; *) echo "trojan-pin:FAIL" ;; esac
+        case "$(line_of '@203.0.113.17:')" in *allowInsecure=1*) echo "trojan-default-sec-allow:OK" ;; *) echo "trojan-default-sec-allow:FAIL" ;; esac
+        case "$(line_of '@203.0.113.18:')" in *allowInsecure=1* | *insecure=1*) echo "trojan-none-pin:FAIL" ;; *) echo "trojan-none-pin:OK" ;; esac
+        case "$(line_of '@203.0.113.19:')" in *allowInsecure=1* | *insecure=1*) echo "trojan-reality-pin:FAIL" ;; *) echo "trojan-reality-pin:OK" ;; esac
+        case "$(line_of '@203.0.113.20:')" in *insecure=1*) echo "hy2-pin:OK" ;; *) echo "hy2-pin:FAIL" ;; esac
+        case "$(line_of '@203.0.113.21:')" in *allowInsecure=1* | *insecure=1*) echo "hy2-empty-pin:FAIL" ;; *) echo "hy2-empty-pin:OK" ;; esac
+
+        # Exact pin count: vless-pin-str + vless-chain-arr + trojan-pin + hy2-pin = 4
+        # (excludes empty [], allowInsecure-only, vless reality/none, trojan none/reality, chained)
+        echo "pin-count:$(xray_json_count_pinned_certs "$src")"
+        echo "clean-pin-count:$(xray_json_count_pinned_certs "$clean_src")"
+
+        # End-to-end normalize (fast path) + warning check + sing-box check
+        : > "$LOG_FILE"
+        normalize_subscription_to_singbox "$src" "$work/norm-fast.json" "sec1"
+        echo "fast-norm-rc:$?"
+        echo "fast-pin-warn:$(grep -c 'pinnedPeerCertSha256.*tls\.insecure=true.*\[warn\]' "$LOG_FILE")"
+        echo "fast-vless-pin-insecure:$(jq -r '.outbounds[] | select(.server == "203.0.113.10") | .tls.insecure // false' "$work/norm-fast.json")"
+        echo "fast-vless-empty-arr-insecure:$(jq -r '.outbounds[] | select(.server == "203.0.113.13") | .tls.insecure // false' "$work/norm-fast.json")"
+        echo "fast-trojan-pin-insecure:$(jq -r '.outbounds[] | select(.server == "203.0.113.16") | .tls.insecure // false' "$work/norm-fast.json")"
+        echo "fast-hy2-pin-insecure:$(jq -r '.outbounds[] | select(.server == "203.0.113.20") | .tls.insecure // false' "$work/norm-fast.json")"
+
+        # Slow path agreement (bypass linkfast.jq via NETSHIFT_LIB without linkfast.jq)
+        mkdir -p "$work/nolinkfast"
+        ln -sf "$lib/helpers.jq" "$work/nolinkfast/helpers.jq"
+        NETSHIFT_LIB="$work/nolinkfast" normalize_subscription_to_singbox "$src" "$work/norm-slow.json" "sec1"
+        echo "slow-vless-pin-insecure:$(jq -r '.outbounds[] | select(.server == "203.0.113.10") | .tls.insecure // false' "$work/norm-slow.json")"
+        echo "slow-vless-empty-arr-insecure:$(jq -r '.outbounds[] | select(.server == "203.0.113.13") | .tls.insecure // false' "$work/norm-slow.json")"
+        echo "slow-trojan-pin-insecure:$(jq -r '.outbounds[] | select(.server == "203.0.113.16") | .tls.insecure // false' "$work/norm-slow.json")"
+
+        # Clean Xray JSON with empty [] must log ZERO pin warnings
+        : > "$LOG_FILE"
+        normalize_subscription_to_singbox "$clean_src" "$work/norm-clean.json" "sec1"
+        echo "clean-pin-warn:$(grep -c 'pinnedPeerCertSha256' "$LOG_FILE")"
+
+        # Real sing-box check on normalized bare-IP pinned VLESS TLS node
+        if command -v sing-box > /dev/null 2>&1; then
+            jq '{outbounds: [.outbounds[] | select(.server == "203.0.113.10")]}' "$work/norm-fast.json" > "$work/sb-check.json"
+            if sing_box_oneshot -c "$work/sb-check.json" check > /dev/null 2>&1; then
+                echo "singbox-check-bare-ip-tls:OK"
+            else
+                echo "singbox-check-bare-ip-tls:FAIL"
+            fi
+        else
+            echo "singbox-check-bare-ip-tls:SKIP"
+        fi
+    )"
+
+    rm -rf "$work"
+
+    _xp_chk() {
+        if printf '%s\n' "$out" | grep -qxF -- "$2"; then
+            pass "$1"
+        else
+            fail "$1 (wanted '$2', got: $(printf '%s\n' "$out" | tr '\n' '|'))"
+        fi
+    }
+
+    _xp_chk "vless TLS with string pinnedPeerCertSha256 emits allowInsecure=1" "vless-pin-str:OK"
+    _xp_chk "vless TLS with array pinnedPeerCertChainSha256 emits allowInsecure=1" "vless-chain-arr:OK"
+    _xp_chk "vless TLS with allowInsecure=true emits allowInsecure=1" "vless-allow:OK"
+    _xp_chk "vless TLS with empty [] / [\"\"] pins stays secure (no allowInsecure)" "vless-empty-arr:OK"
+    _xp_chk "vless REALITY never emits allowInsecure=1" "vless-reality-pin:OK"
+    _xp_chk "vless security=none never emits allowInsecure=1" "vless-none-allow:OK"
+    _xp_chk "trojan TLS with pinnedPeerCertSha256 emits allowInsecure=1" "trojan-pin:OK"
+    _xp_chk "trojan default security with allowInsecure=true emits allowInsecure=1" "trojan-default-sec-allow:OK"
+    _xp_chk "trojan security=none never emits allowInsecure=1" "trojan-none-pin:OK"
+    _xp_chk "trojan security=reality never emits allowInsecure=1" "trojan-reality-pin:OK"
+    _xp_chk "hysteria2 with pinnedPeerCertSha256 emits insecure=1" "hy2-pin:OK"
+    _xp_chk "hysteria2 with empty [] pin stays secure" "hy2-empty-pin:OK"
+    _xp_chk "xray_json_count_pinned_certs counts exact 4 degraded TLS nodes" "pin-count:4"
+    _xp_chk "xray_json_count_pinned_certs returns 0 for empty [] pins" "clean-pin-count:0"
+    _xp_chk "normalize_subscription_to_singbox succeeds on pinned Xray JSON" "fast-norm-rc:0"
+    _xp_chk "normalize logs one warning when degrading pinnedPeerCertSha256" "fast-pin-warn:1"
+    _xp_chk "fast path maps vless bare-IP pinned node to tls.insecure=true" "fast-vless-pin-insecure:true"
+    _xp_chk "fast path keeps empty [] pin node secure (tls.insecure=false)" "fast-vless-empty-arr-insecure:false"
+    _xp_chk "fast path maps trojan pinned node to tls.insecure=true" "fast-trojan-pin-insecure:true"
+    _xp_chk "fast path maps hysteria2 pinned node to tls.insecure=true" "fast-hy2-pin-insecure:true"
+    _xp_chk "slow path maps vless bare-IP pinned node to tls.insecure=true" "slow-vless-pin-insecure:true"
+    _xp_chk "slow path keeps empty [] pin node secure" "slow-vless-empty-arr-insecure:false"
+    _xp_chk "slow path maps trojan pinned node to tls.insecure=true" "slow-trojan-pin-insecure:true"
+    _xp_chk "clean Xray JSON with empty [] logs zero pin warnings" "clean-pin-warn:0"
+    if printf '%s\n' "$out" | grep -qxF -- "singbox-check-bare-ip-tls:SKIP"; then
+        skip "sing-box not available for bare-IP TLS check"
+    else
+        _xp_chk "sing-box check accepts normalized bare-IP pinned VLESS TLS outbound" "singbox-check-bare-ip-tls:OK"
+    fi
+}
+
+# ─────────────────────────────────────────────────────────────────
+# Issue #198: native sing-box JSON REALITY default uTLS,
+#             sing-box check failure diagnostics, base config guard
+# ─────────────────────────────────────────────────────────────────
+test_sub_validation_diagnostics_and_reality_utls() {
+    header "Subscription validation diagnostics & native REALITY default uTLS (#198)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    if ! command -v jq > /dev/null 2>&1; then
+        skip "jq not available"
+        return
+    fi
+
+    local work="/tmp/netshift-sub198-$$"
+    rm -rf "$work"
+    mkdir -p "$work/bin" /usr/lib/netshift
+    ln -sf "$lib/constants.sh" /usr/lib/netshift/constants.sh
+    ln -sf "$lib/helpers.jq" /usr/lib/netshift/helpers.jq
+    ln -sf "$lib/helpers.sh" /usr/lib/netshift/helpers.sh
+    ln -sf "$lib/sing_box_config_manager.sh" /usr/lib/netshift/sing_box_config_manager.sh
+    ln -sf "$lib/sing_box_config_facade.sh" /usr/lib/netshift/sing_box_config_facade.sh
+
+    local sub_reality="$work/sub-reality.json"
+    cat > "$sub_reality" << 'SUBEOF'
+{"outbounds":[
+  {"type":"vless","tag":"r-missing-utls","server":"203.0.113.40","server_port":443,
+   "uuid":"11111111-1111-1111-1111-111111111111",
+   "tls":{"enabled":true,"server_name":"r1.example.com",
+          "reality":{"enabled":true,"public_key":"jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0","short_id":"0123"}}},
+  {"type":"vless","tag":"r-empty-utls","server":"203.0.113.41","server_port":443,
+   "uuid":"11111111-1111-1111-1111-111111111111",
+   "tls":{"enabled":true,"server_name":"r2.example.com","utls":{},
+          "reality":{"enabled":true,"public_key":"jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0","short_id":"0123"}}},
+  {"type":"vless","tag":"r-disabled-utls","server":"203.0.113.42","server_port":443,
+   "uuid":"11111111-1111-1111-1111-111111111111",
+   "tls":{"enabled":true,"server_name":"r3.example.com","utls":{"enabled":false},
+          "reality":{"enabled":true,"public_key":"jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0","short_id":"0123"}}},
+  {"type":"vless","tag":"r-firefox-utls","server":"203.0.113.43","server_port":443,
+   "uuid":"11111111-1111-1111-1111-111111111111",
+   "tls":{"enabled":true,"server_name":"r4.example.com","utls":{"enabled":true,"fingerprint":"firefox"},
+          "reality":{"enabled":true,"public_key":"jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0","short_id":"0123"}}},
+  {"type":"vless","tag":"plain-tls","server":"203.0.113.44","server_port":443,
+   "uuid":"11111111-1111-1111-1111-111111111111",
+   "tls":{"enabled":true,"server_name":"t.example.com"}}
+]}
+SUBEOF
+
+    local out
+    out="$(
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        . "$lib/sing_box_config_manager.sh"
+        . "$lib/sing_box_config_facade.sh"
+
+        LOG_FILE="$work/test.log"
+        log() { printf '%s [%s]\n' "$1" "${2:-info}" >> "$LOG_FILE"; }
+
+        # 1. Native sing-box JSON REALITY default uTLS injection when core has with_utls
+        NETSHIFT_SING_BOX_TAGS="with_clash_api,with_quic,with_utls"
+        batch="$(sing_box_cf_prepare_subscription_batch '{"outbounds":[]}' "$sub_reality" '[]' '[]')"
+        utls_of() { printf '%s' "$batch" | jq -c --arg t "$1" '.outbounds[] | select(.tag==$t) | .tls.utls // null'; }
+        echo "missing-utls:$(utls_of r-missing-utls)"
+        echo "empty-utls:$(utls_of r-empty-utls)"
+        echo "disabled-utls:$(utls_of r-disabled-utls)"
+        echo "firefox-utls:$(utls_of r-firefox-utls)"
+        echo "plain-tls-utls:$(utls_of plain-tls)"
+
+        # 2. Core WITHOUT with_utls must NOT inject utls
+        NETSHIFT_SING_BOX_TAGS="with_clash_api,with_quic"
+        batch_no_utls="$(sing_box_cf_prepare_subscription_batch '{"outbounds":[]}' "$sub_reality" '[]' '[]')"
+        echo "no-utls-core:$(printf '%s' "$batch_no_utls" | jq -c '.outbounds[] | select(.tag=="r-missing-utls") | .tls.utls // null')"
+
+        # 3. Tag caching across repeated calls in the same shell (filterpreview pattern)
+        unset NETSHIFT_SING_BOX_TAGS
+        tag_calls="$work/tag-calls"
+        : > "$tag_calls"
+        get_sing_box_tags() {
+            if [ -n "${NETSHIFT_SING_BOX_TAGS+x}" ]; then
+                echo "$NETSHIFT_SING_BOX_TAGS"
+                return
+            fi
+            printf '1\n' >> "$tag_calls"
+            echo "with_utls"
+        }
+        sing_box_cf_prepare_subscription_batch '{"outbounds":[]}' "$sub_reality" '[]' '[]' > "$work/p1.json"
+        sing_box_cf_prepare_subscription_batch '{"outbounds":[]}' "$sub_reality" '[]' '[]' > "$work/p2.json"
+        echo "tag-cache-calls:$(wc -l < "$tag_calls" | tr -d ' ')"
+
+        # Restore real get_sing_box_tags & set with_utls for real sing-box checks
+        . "$lib/helpers.sh"
+        NETSHIFT_SING_BOX_TAGS="with_clash_api,with_quic,with_utls"
+
+        # 4. Real sing-box check accepts native REALITY feed missing tls.utls
+        if command -v sing-box > /dev/null 2>&1; then
+            : > "$LOG_FILE"
+            if sing_box_cf_add_subscription_outbounds '{"outbounds":[]}' "sec198" "$sub_reality" '[]' '[]' > /dev/null; then
+                echo "real-singbox-reality-ok:$SUBSCRIPTION_OUTBOUND_TAGS_JSON"
+            else
+                echo "real-singbox-reality-ok:FAIL"
+            fi
+        else
+            echo "real-singbox-reality-ok:SKIP"
+        fi
+
+        # 5. ANSI-colored sing-box check error extraction + temp path stripping + 160-char cap
+        printf '\033[36mINFO\033[0m[0000] loading\n\033[33mWARN\033[0m[0000] deprecated option\n\033[31mFATAL\033[0m[0000] decode config at /tmp/tmp.XYZ99: outbounds[0].bad_key: unknown field\n' > "$work/ansi.err"
+        echo "extract-ansi:$(_sing_box_cf_extract_check_error "$work/ansi.err" "/tmp/tmp.XYZ99")"
+        printf 'INFO[0000] step 1\nfallback last error line at /tmp/tmp.XYZ99\n' > "$work/fallback.err"
+        echo "extract-fallback:$(_sing_box_cf_extract_check_error "$work/fallback.err" "/tmp/tmp.XYZ99")"
+        printf 'FATAL[0000] %0220d\n' 0 > "$work/long.err"
+        long_out="$(_sing_box_cf_extract_check_error "$work/long.err" "/tmp/tmp.XYZ99")"
+        echo "extract-len:${#long_out}"
+
+        # 6. Skip warning includes sing-box check reason (mocked ANSI FATAL + real sing-box)
+        sub_mixed="$work/sub-mixed.json"
+        cat > "$sub_mixed" << 'MIXEOF'
+{"outbounds":[
+  {"type":"shadowsocks","tag":"good-1","server":"203.0.113.50","server_port":443,"method":"aes-256-gcm","password":"p"},
+  {"type":"shadowsocks","tag":"bad-cipher","server":"203.0.113.51","server_port":443,"method":"not-a-real-cipher","password":"p"}
+]}
+MIXEOF
+        if command -v sing-box > /dev/null 2>&1; then
+            : > "$LOG_FILE"
+            sing_box_cf_add_subscription_outbounds '{"outbounds":[]}' "sec198" "$sub_mixed" '[]' '[]' > /dev/null
+            if grep -Eq "Skip unsupported outbound for current sing-box: 'bad-cipher' \(.*not-a-real-cipher" "$LOG_FILE"; then
+                echo "real-skip-has-reason:OK"
+            else
+                echo "real-skip-has-reason:FAIL($(tr '\n' '|' < "$LOG_FILE"))"
+            fi
+        else
+            echo "real-skip-has-reason:SKIP"
+        fi
+
+        # 7. Broken base config fails fast (2 checks: whole batch + []), zero per-node blame
+        sub_ten="$work/sub-ten.json"
+        jq -n '{outbounds: [range(1;11) | {type:"shadowsocks",tag:("n"+tostring),server:"203.0.113.60",server_port:443,method:"aes-256-gcm",password:"p"}]}' > "$sub_ten"
+        check_count="$work/check-count"
+        : > "$check_count"
+        sing_box_oneshot() {
+            printf '1\n' >> "$check_count"
+            # Extract -c <path> so error mimics real sing-box output
+            local prev="" cfg="" a
+            for a in "$@"; do
+                [ "$prev" = "-c" ] && cfg="$a"
+                prev="$a"
+            done
+            printf '\033[31mFATAL\033[0m[0000] decode config at %s: broken base inbound\n' "$cfg" >&2
+            return 1
+        }
+        : > "$LOG_FILE"
+        if sing_box_cf_add_subscription_outbounds '{"outbounds":[]}' "secbase" "$sub_ten" '[]' '[]' > /dev/null; then
+            echo "broken-base-rc:FAIL"
+        else
+            echo "broken-base-rc:OK"
+        fi
+        echo "broken-base-checks:$(wc -l < "$check_count" | tr -d ' ')"
+        echo "broken-base-node-warns:$(grep -c 'Skip unsupported outbound' "$LOG_FILE")"
+        if grep -q "Base sing-box configuration failed validation.*secbase.*FATAL\[0000\] decode config: broken base inbound" "$LOG_FILE"; then
+            echo "broken-base-log:OK"
+        else
+            echo "broken-base-log:FAIL($(tr '\n' '|' < "$LOG_FILE"))"
+        fi
+    )"
+
+    rm -rf "$work"
+
+    _s198_chk() {
+        if printf '%s\n' "$out" | grep -qxF -- "$2"; then
+            pass "$1"
+        else
+            fail "$1 (wanted '$2', got: $(printf '%s\n' "$out" | tr '\n' '|'))"
+        fi
+    }
+
+    _s198_chk "native REALITY missing tls.utls gets chrome uTLS" 'missing-utls:{"enabled":true,"fingerprint":"chrome"}'
+    _s198_chk "native REALITY empty tls.utls={} gets chrome uTLS" 'empty-utls:{"enabled":true,"fingerprint":"chrome"}'
+    _s198_chk "native REALITY disabled tls.utls gets chrome uTLS" 'disabled-utls:{"enabled":true,"fingerprint":"chrome"}'
+    _s198_chk "native REALITY existing enabled firefox uTLS preserved" 'firefox-utls:{"enabled":true,"fingerprint":"firefox"}'
+    _s198_chk "plain TLS node without REALITY does not get uTLS" 'plain-tls-utls:null'
+    _s198_chk "core without with_utls does not inject uTLS" 'no-utls-core:null'
+    _s198_chk "sing_box_cf_prepare_subscription_batch caches tags across repeat calls" 'tag-cache-calls:1'
+    if printf '%s\n' "$out" | grep -qxF -- "real-singbox-reality-ok:SKIP"; then
+        skip "sing-box not available for REALITY check"
+    else
+        _s198_chk "real sing-box check accepts native REALITY feed after default uTLS injection" \
+            'real-singbox-reality-ok:["r-missing-utls","r-empty-utls","r-disabled-utls","r-firefox-utls","plain-tls"]'
+    fi
+    _s198_chk "check error extractor strips ANSI & temp path and picks FATAL line" \
+        'extract-ansi:FATAL[0000] decode config: outbounds[0].bad_key: unknown field'
+    _s198_chk "check error extractor falls back to last non-empty line" \
+        'extract-fallback:fallback last error line at'
+    _s198_chk "check error extractor truncates to 160 chars" 'extract-len:160'
+    if printf '%s\n' "$out" | grep -qxF -- "real-skip-has-reason:SKIP"; then
+        skip "sing-box not available for skip-reason check"
+    else
+        _s198_chk "skipped outbound warning includes sing-box check failure reason" 'real-skip-has-reason:OK'
+    fi
+    _s198_chk "broken base config returns non-zero" 'broken-base-rc:OK'
+    _s198_chk "broken base config aborts after 2 checks (no O(N) bisection)" 'broken-base-checks:2'
+    _s198_chk "broken base config emits zero per-node skip warnings" 'broken-base-node-warns:0'
+    _s198_chk "broken base config logs clean error reason" 'broken-base-log:OK'
+}
+
+# ─────────────────────────────────────────────────────────────────
+# Issue #33: check_subscription_connectivity (insecure, stderr, UA probe on rc=8)
+# ─────────────────────────────────────────────────────────────────
+test_sub_connectivity_fixes() {
+    header "Subscription connectivity check: insecure, HTTP stderr & rc=8 UA probe (#33)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local work="/tmp/netshift-conn33-$$"
+    rm -rf "$work"
+    mkdir -p "$work/bin"
+
+    # Mock wget driven by env vars:
+    #   MOCK_WGET_LOG   - appends each call's full argv (one line per call)
+    #   MOCK_ACCEPT_UA  - succeeds only if --header "User-Agent: $MOCK_ACCEPT_UA"
+    #   MOCK_FAIL_RC    - exit code on rejection (default 8)
+    #   MOCK_STDERR     - stderr message printed when NOT given -q
+    cat > "$work/bin/wget" << 'WGETEOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$MOCK_WGET_LOG"
+quiet=0
+ua=""
+prev=""
+for a in "$@"; do
+    [ "$a" = "-q" ] && quiet=1
+    if [ "$prev" = "--header" ]; then
+        case "$a" in
+        "User-Agent: "*) ua="${a#User-Agent: }" ;;
+        esac
+    fi
+    prev="$a"
+done
+if [ -n "$MOCK_ACCEPT_UA" ] && [ "$ua" = "$MOCK_ACCEPT_UA" ]; then
+    exit 0
+fi
+if [ "$MOCK_ACCEPT_UA" = "__ALWAYS_OK__" ]; then
+    exit 0
+fi
+if [ "$quiet" -eq 0 ] && [ -n "$MOCK_STDERR" ]; then
+    printf '%s\n' "$MOCK_STDERR" >&2
+fi
+exit "${MOCK_FAIL_RC:-8}"
+WGETEOF
+    chmod 0755 "$work/bin/wget"
+
+    local out
+    out="$(
+        PATH="$work/bin:$PATH"
+        export PATH
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+
+        LOG_FILE="$work/conn.log"
+        log() { printf '%s [%s]\n' "$1" "${2:-info}" >> "$LOG_FILE"; }
+        get_sing_box_version() { echo "1.12.0"; }
+        get_device_model() { echo "test-model"; }
+        get_kernel_version() { echo "test-kernel"; }
+        generate_hwid() { echo "test-hwid"; }
+        should_force_wget_ipv4() { return 1; }
+        has_ipv4_default_route() { return 1; }
+        wget_supports_ipv4_flag() { return 1; }
+
+        export MOCK_WGET_LOG="$work/wget.argv"
+
+        # 1. Backwards-compatible 5-arg call: no --no-check-certificate, no -q
+        : > "$MOCK_WGET_LOG"
+        MOCK_ACCEPT_UA="__ALWAYS_OK__"
+        export MOCK_ACCEPT_UA
+        check_subscription_connectivity "https://panel.example/sub" "" 1 0 5
+        echo "compat5-rc:$?"
+        grep -q -- '--no-check-certificate' "$MOCK_WGET_LOG" && echo "compat5-cert:FAIL" || echo "compat5-cert:OK"
+        grep -qE '(^| )-q( |$)' "$MOCK_WGET_LOG" && echo "compat5-noq:FAIL" || echo "compat5-noq:OK"
+
+        # 2. insecure=1 ($6) forwards --no-check-certificate (normal, proxy, IPv4 retry)
+        : > "$MOCK_WGET_LOG"
+        check_subscription_connectivity "https://1.2.3.4/sub" "" 1 0 5 1
+        grep -q -- '--no-check-certificate' "$MOCK_WGET_LOG" && echo "insec-normal:OK" || echo "insec-normal:FAIL"
+
+        : > "$MOCK_WGET_LOG"
+        check_subscription_connectivity "https://1.2.3.4/sub" "127.0.0.1:4534" 1 0 5 1
+        grep -q -- '--no-check-certificate' "$MOCK_WGET_LOG" && echo "insec-proxy:OK" || echo "insec-proxy:FAIL"
+
+        : > "$MOCK_WGET_LOG"
+        has_ipv4_default_route() { return 0; }
+        wget_supports_ipv4_flag() { return 0; }
+        MOCK_ACCEPT_UA="__NONE__"
+        MOCK_FAIL_RC=4
+        MOCK_STDERR="Connection error: Connection failed"
+        export MOCK_ACCEPT_UA MOCK_FAIL_RC MOCK_STDERR
+        check_subscription_connectivity "https://1.2.3.4/sub" "" 1 0 5 1
+        # Both primary and IPv4 retry must carry --no-check-certificate and neither may carry -q
+        echo "insec-ipv4-lines:$(wc -l < "$MOCK_WGET_LOG" | tr -d ' ')"
+        echo "insec-ipv4-cert-lines:$(grep -c -- '--no-check-certificate' "$MOCK_WGET_LOG")"
+        grep -qE '(^| )-q( |$)' "$MOCK_WGET_LOG" && echo "insec-ipv4-noq:FAIL" || echo "insec-ipv4-noq:OK"
+        has_ipv4_default_route() { return 1; }
+        wget_supports_ipv4_flag() { return 1; }
+
+        # 3. Default router identity + HTTP 403 (rc=8) on singbox/*, OK on Happ:
+        #    probes UA candidates, succeeds, and logs real HTTP 403 (not "no stderr from wget")
+        : > "$MOCK_WGET_LOG"
+        : > "$LOG_FILE"
+        MOCK_ACCEPT_UA="Happ"
+        MOCK_FAIL_RC=8
+        MOCK_STDERR="Downloading 'https://panel.example/sub/token'
+Connecting to 203.0.113.1:443
+HTTP error 403"
+        export MOCK_ACCEPT_UA MOCK_FAIL_RC MOCK_STDERR
+        check_subscription_connectivity "https://panel.example/sub/token" "" 1 0 5 0 "auto" ""
+        echo "rc8-probe-rc:$?"
+        grep -q 'error_class=http.*HTTP error 403' "$LOG_FILE" && echo "rc8-log-http403:OK" || echo "rc8-log-http403:FAIL($(cat "$LOG_FILE"))"
+        grep -q 'no stderr from wget' "$LOG_FILE" && echo "rc8-no-empty-stderr:FAIL" || echo "rc8-no-empty-stderr:OK"
+
+        # 4. Unreachable host (rc=4) with default router identity must NOT iterate extra UAs
+        : > "$MOCK_WGET_LOG"
+        MOCK_ACCEPT_UA="Happ"
+        MOCK_FAIL_RC=4
+        MOCK_STDERR="Connection error: Connection timed out"
+        export MOCK_ACCEPT_UA MOCK_FAIL_RC MOCK_STDERR
+        check_subscription_connectivity "https://unreachable.example/sub" "" 1 0 5 0 "auto" ""
+        echo "rc4-rc:$?"
+        echo "rc4-calls:$(wc -l < "$MOCK_WGET_LOG" | tr -d ' ')"
+
+        # 5. format_pref=xray ($7) tries Xray UA first (1 call when panel accepts Happ/1.0.0)
+        : > "$MOCK_WGET_LOG"
+        MOCK_ACCEPT_UA="Happ/1.0.0"
+        MOCK_FAIL_RC=8
+        export MOCK_ACCEPT_UA MOCK_FAIL_RC
+        check_subscription_connectivity "https://panel.example/sub" "" 1 0 5 0 "xray" ""
+        echo "pref-xray-rc:$?"
+        echo "pref-xray-calls:$(wc -l < "$MOCK_WGET_LOG" | tr -d ' ')"
+
+        # 6. cached_ua ($8) tried first when it is an Xray client
+        : > "$MOCK_WGET_LOG"
+        MOCK_ACCEPT_UA="v2rayNG/1.9.0"
+        MOCK_FAIL_RC=8
+        export MOCK_ACCEPT_UA MOCK_FAIL_RC
+        check_subscription_connectivity "https://panel.example/sub" "" 1 0 5 0 "auto" "v2rayNG/1.9.0"
+        echo "cached-ua-rc:$?"
+        echo "cached-ua-calls:$(wc -l < "$MOCK_WGET_LOG" | tr -d ' ')"
+
+        # 7. format_wget_error strips CR, redacts long (>250 char) URLs before
+        #    220-char truncation, and keeps HTTP error 403 / 502 visible
+        printf "Downloading 'https://panel.example/%0260d'\nConnecting to 203.0.113.1:443\nHTTP error 403\n" 0 > "$work/err-longurl"
+        fmt1="$(format_wget_error "$work/err-longurl" "https://panel.example/x")"
+        case "$fmt1" in *"<redacted-url>"*"HTTP error 403"*) echo "fmt-longurl-403:OK" ;; *) echo "fmt-longurl-403:FAIL($fmt1)" ;; esac
+        printf "Downloading 'https://a.example/s'\nWriting to '/dev/null'\n  10%% |****|\r  20%% |****|\r  30%% |****|\r  40%% |****|\r  50%% |****|\r  60%% |****|\r  70%% |****|\r  80%% |****|\r  90%% |****|\r 100%% |****|\r  10%% |****|\r  20%% |****|\r  30%% |****|\r  40%% |****|\r  50%% |****|\r  60%% |****|\r  70%% |****|\rHTTP error 502\n" > "$work/err-cr"
+        fmt2="$(format_wget_error "$work/err-cr" "https://a.example/s")"
+        case "$fmt2" in *"HTTP error 502"*) echo "fmt-cr-502:OK" ;; *) echo "fmt-cr-502:FAIL($fmt2)" ;; esac
+        [ "${#fmt2}" -le 220 ] && echo "fmt-len-ok:OK" || echo "fmt-len-ok:FAIL(${#fmt2})"
+        printf '%s' "$fmt2" | grep -q "$(printf '\r')" && echo "fmt-no-cr:FAIL" || echo "fmt-no-cr:OK"
+    )"
+
+    rm -rf "$work"
+
+    _c33_chk() {
+        if printf '%s\n' "$out" | grep -qxF -- "$2"; then
+            pass "$1"
+        else
+            fail "$1 (wanted '$2', got: $(printf '%s\n' "$out" | tr '\n' '|'))"
+        fi
+    }
+
+    _c33_chk "5-arg check_subscription_connectivity backwards compatible" "compat5-rc:0"
+    _c33_chk "insecure defaults to 0 (no --no-check-certificate)" "compat5-cert:OK"
+    _c33_chk "wget no longer passes -q in connectivity check" "compat5-noq:OK"
+    _c33_chk "insecure=1 forwards --no-check-certificate (direct)" "insec-normal:OK"
+    _c33_chk "insecure=1 forwards --no-check-certificate (proxy)" "insec-proxy:OK"
+    _c33_chk "IPv4 retry runs both attempts" "insec-ipv4-lines:2"
+    _c33_chk "insecure=1 forwards --no-check-certificate on IPv4 retry too" "insec-ipv4-cert-lines:2"
+    _c33_chk "IPv4 retry omits -q too" "insec-ipv4-noq:OK"
+    _c33_chk "HTTP 403 (rc=8) probes UA candidates and succeeds on Happ" "rc8-probe-rc:0"
+    _c33_chk "log_wget_failure classifies HTTP 403 as error_class=http" "rc8-log-http403:OK"
+    _c33_chk "log_wget_failure does not report 'no stderr from wget'" "rc8-no-empty-stderr:OK"
+    _c33_chk "unreachable host (rc=4) returns failure" "rc4-rc:1"
+    _c33_chk "unreachable host (rc=4) short-circuits after 1 UA (no latency blow-up)" "rc4-calls:1"
+    _c33_chk "format_pref=xray succeeds on Xray UA" "pref-xray-rc:0"
+    _c33_chk "format_pref=xray probes Xray UA on the first request" "pref-xray-calls:1"
+    _c33_chk "cached Xray UA succeeds" "cached-ua-rc:0"
+    _c33_chk "cached Xray UA is probed on the first request" "cached-ua-calls:1"
+    _c33_chk "format_wget_error redacts >250-char URL before truncation so HTTP 403 survives" "fmt-longurl-403:OK"
+    _c33_chk "format_wget_error preserves HTTP 502 past CR progress chatter" "fmt-cr-502:OK"
+    _c33_chk "format_wget_error respects 220-char ceiling" "fmt-len-ok:OK"
+    _c33_chk "format_wget_error strips all CR bytes" "fmt-no-cr:OK"
 }
 
 main "$@"

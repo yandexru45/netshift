@@ -63,4 +63,33 @@ describe('describeRouteCheck', () => {
       'empty target',
     ]);
   });
+
+  it('displays active_node and shadowed_matches when present', () => {
+    const lines = describeRouteCheck({
+      verdict: 'section',
+      section: 'main',
+      active_node: 'NL Amsterdam',
+      rule_set: 'main-user-domains-ruleset',
+      shadowed_matches: [
+        { section: 'backup', via: 'proxy', match: 'backup-domains' },
+        { section: 'direct_exc', via: 'exclusion', match: 'example.com' },
+      ],
+    });
+
+    expect(lines).toContain('Active node: NL Amsterdam');
+    expect(lines).toContain(
+      'Also matched by lower-priority sections: backup (proxy, backup-domains); direct_exc (exclusion, example.com)',
+    );
+  });
+
+  it('omits active_node and shadowed_matches when empty', () => {
+    const lines = describeRouteCheck({
+      verdict: 'section',
+      section: 'main',
+      active_node: '',
+      shadowed_matches: [],
+    });
+
+    expect(lines).toEqual(['Goes through the section: main']);
+  });
 });

@@ -109,8 +109,8 @@ export const NetShiftShellMethods = {
       NetShift.AvailableMethods.CHECK_ROUTE,
       source ? [target, source] : [target],
       undefined,
-      // Replaying the rules runs the core a few times: do not hold other calls.
-      { nobatch: true },
+      // Replaying the rules may download cold remote .srs lists on slow routers.
+      { nobatch: true, timeout: 60000 },
     ),
   // Synchronous verdict (<18s worst case: 2s group + 4s latency + 2s TCP +
   // up to two ~5s live cure trials), well below rpcd's ~30s RPC wall.
@@ -219,6 +219,13 @@ export const NetShiftShellMethods = {
     callBaseMethod<string[]>(NetShift.AvailableMethods.GET_COMMUNITY_CATALOG),
   getSubscriptionInfo: async () =>
     callBaseMethod<unknown>(NetShift.AvailableMethods.GET_SUBSCRIPTION_INFO),
+  getVpnStatus: async () =>
+    callBaseMethod<NetShift.VpnStatusMap>(
+      NetShift.AvailableMethods.GET_VPN_STATUS,
+      [],
+      undefined,
+      { nobatch: true },
+    ),
   checkNftRules: async () =>
     callBaseMethod<NetShift.NftRulesCheckResult>(
       NetShift.AvailableMethods.CHECK_NFT_RULES,
@@ -261,6 +268,20 @@ export const NetShiftShellMethods = {
       group,
       proxy,
     ]),
+  getClashUIStatus: async () =>
+    callBaseMethod<NetShift.ClashUIStatus>(
+      NetShift.AvailableMethods.CLASH_API,
+      [NetShift.AvailableClashAPIMethods.UI_STATUS],
+      undefined,
+      { nobatch: true },
+    ),
+  upgradeClashUI: async () =>
+    callBaseMethod<{ success?: boolean; http_code?: string; error?: string }>(
+      NetShift.AvailableMethods.CLASH_API,
+      [NetShift.AvailableClashAPIMethods.UPGRADE_UI],
+      undefined,
+      { nobatch: true, timeout: 60000 },
+    ),
   restart: async () =>
     callBaseMethod<unknown>(
       NetShift.AvailableMethods.RESTART,

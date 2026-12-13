@@ -1,7 +1,9 @@
 import { getConfigSections } from './getConfigSections';
 import { NetShift } from '../../types';
 import {
+  describeSectionSelection,
   getProxyUrlName,
+  parseVpnStatus,
   splitProxyString,
   withCountryFlag,
 } from '../../../helpers';
@@ -70,7 +72,28 @@ export async function getDashboardSections(): Promise<IGetDashboardSectionsRespo
       section.disabled !== '1',
   );
 
-  const data = activeSections.map((section) => {
+  // Only query VPN tunnel status when at least one active VPN section exists.
+  let vpnStatuses: NetShift.VpnStatusMap = {};
+  if (activeSections.some((section) => section.connection_type === 'vpn')) {
+    try {
+      const vpnResponse = await NetShiftShellMethods.getVpnStatus();
+
+      if (vpnResponse.success) {
+        vpnStatuses = parseVpnStatus(vpnResponse.data);
+      }
+    } catch {
+      vpnStatuses = {};
+    }
+  }
+
+  const proxiesByCode = new Map(
+    proxies.map((proxy) => [proxy.code, proxy.value]),
+  );
+  const sectionsByName = new Map(
+    configSections.map((section) => [section['.name'], section]),
+  );
+
+  const data: NetShift.OutboundGroup[] = activeSections.map((section) => {
     if (section.connection_type === 'proxy') {
       if (section.proxy_config_type === 'url') {
         const outbound = proxies.find(
@@ -232,12 +255,29 @@ export async function getDashboardSections(): Promise<IGetDashboardSectionsRespo
       }
 
       if (section.proxy_config_type === 'subscription') {
+        const sourceSection = section.subscription_source_section
+          ? sectionsByName.get(section.subscription_source_section)
+          : undefined;
+        const scheduleSection =
+          sourceSection?.connection_type === 'proxy' &&
+          sourceSection.proxy_config_type === 'subscription'
+            ? sourceSection
+            : section;
+
         return {
           ...buildSubscriptionOutboundGroup(section['.name'], proxies),
           isSubscription: true,
           ...(section.subscription_source_section
             ? {
                 subscriptionSourceSection: section.subscription_source_section,
+              }
+            : {}),
+          subscriptionUpdateInterval:
+            scheduleSection.subscription_update_interval || '1h',
+          ...(scheduleSection.subscription_update_time
+            ? {
+                subscriptionUpdateTime:
+                  scheduleSection.subscription_update_time,
               }
             : {}),
         };
@@ -248,6 +288,7 @@ export async function getDashboardSections(): Promise<IGetDashboardSectionsRespo
       const outbound = proxies.find(
         (proxy) => proxy.code === `${section['.name']}-out`,
       );
+      const vpnStatus = vpnStatuses[section['.name']];
 
       return {
         withTagSelect: false,
@@ -262,6 +303,7 @@ export async function getDashboardSections(): Promise<IGetDashboardSectionsRespo
             selected: true,
           },
         ],
+        ...(vpnStatus ? { vpnStatus } : {}),
       };
     }
 
@@ -273,18 +315,43 @@ export async function getDashboardSections(): Promise<IGetDashboardSectionsRespo
     };
   });
 
-  const flagged = data.map((group, index) => ({
-    ...group,
-    sectionName: group.displayName,
-    connectionType: activeSections[index]?.connection_type,
-    outbounds: group.outbounds.map((outbound) => ({
+  const flagged = data.map((group, index) => {
+    const sectionConfig = activeSections[index];
+    const flaggedOutbounds = group.outbounds.map((outbound) => ({
       ...outbound,
       displayName: withCountryFlag(
         outbound.displayName,
         geoipFlags[outbound.code],
       ),
-    })),
-  }));
+    }));
+    const displayNamesByCode = new Map<string, string>();
+    for (const outbound of flaggedOutbounds) {
+      displayNamesByCode.set(outbound.code, outbound.displayName);
+    }
+    for (const subgroup of group.subgroups ?? []) {
+      for (const outbound of subgroup.outbounds) {
+        displayNamesByCode.set(outbound.code, outbound.displayName);
+      }
+    }
+
+    const selectionInfo =
+      sectionConfig?.connection_type === 'proxy'
+        ? describeSectionSelection(
+            sectionConfig['.name'],
+            sectionConfig,
+            proxiesByCode,
+            displayNamesByCode,
+          )
+        : undefined;
+
+    return {
+      ...group,
+      sectionName: group.displayName,
+      connectionType: sectionConfig?.connection_type,
+      outbounds: flaggedOutbounds,
+      ...(selectionInfo ? { selectionInfo } : {}),
+    };
+  });
 
   return {
     success: true,

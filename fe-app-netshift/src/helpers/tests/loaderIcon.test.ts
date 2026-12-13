@@ -6,6 +6,7 @@ vi.mock('../../netshift', () => ({
   DashboardTab: { styles: '' },
   DiagnosticTab: { styles: '' },
   ManagerTab: { styles: '' },
+  WebUITab: { styles: '' },
 }));
 
 const { GlobalStyles } = await import('../../styles');

@@ -547,6 +547,21 @@ function createSettingsContent(section) {
   o = section.taboption(
     "dns",
     form.ListValue,
+    "dns_https_query",
+    _("HTTPS DNS queries (TYPE 65 / ECH)"),
+    _(
+      "Controls how sing-box handles DNS HTTPS (TYPE 65) records used for ECH and HTTP/3 hints. Blocking is the default because HTTPS records can leak real IP hints or trigger QUIC stalls on FakeIP domains. 'Direct domains only' allows ECH safely on direct domains while still blocking TYPE 65 for proxied domains.",
+    ),
+  );
+  o.value("reject", _("Block (default)"));
+  o.value("direct_only", _("Direct domains only (ECH)"));
+  o.value("allow", _("Allow everywhere"));
+  o.default = "reject";
+  o.rmempty = false;
+
+  o = section.taboption(
+    "dns",
+    form.ListValue,
     "dns_pool_mode",
     _("Several DNS servers"),
     _(
@@ -1337,9 +1352,58 @@ function createSettingsContent(section) {
     form.Flag,
     "enable_yacd",
     _("Enable YACD"),
-    `<a href="${main.getClashUIUrl()}" target="_blank">${main.getClashUIUrl()}</a>`,
+    _(
+      "Enables Clash Web UI in the Web UI tab and on port 9090:",
+    ) +
+      ` <a href="${main.getClashUIUrl()}" target="_blank">${main.getClashUIUrl()}</a>`,
   );
   o.default = "0";
+  o.rmempty = false;
+
+  o = section.taboption(
+    "yacd",
+    form.ListValue,
+    "yacd_ui",
+    _("Web UI"),
+    _("Clash dashboard downloaded and served by sing-box."),
+  );
+  o.depends("enable_yacd", "1");
+  o.value("metacubexd", _("MetaCubeXD (Recommended)"));
+  o.value("yacd", _("YACD-meta (Classic)"));
+  o.value("miboard", _("MIBoard (Experimental)"));
+  o.value("custom", _("Custom ZIP URL"));
+  o.default = "yacd";
+  o.rmempty = false;
+
+  o = section.taboption(
+    "yacd",
+    form.Value,
+    "yacd_ui_url",
+    _("Custom Web UI ZIP URL"),
+    _("Direct HTTP(S) URL to a Clash Web UI .zip archive."),
+  );
+  o.depends({ enable_yacd: "1", yacd_ui: "custom" });
+  o.rmempty = true;
+  o.placeholder = "https://github.com/.../archive/refs/heads/gh-pages.zip";
+  o.validate = function (section_id, value) {
+    if (!value || value.trim().length === 0) {
+      return _("Enter a ZIP URL");
+    }
+    const validation = main.validateUrl(value.trim());
+    return validation.valid ? true : validation.message;
+  };
+
+  o = section.taboption(
+    "yacd",
+    form.ListValue,
+    "yacd_ui_storage",
+    _("Web UI Storage"),
+    _("Where sing-box stores the downloaded Web UI files."),
+  );
+  o.depends("enable_yacd", "1");
+  o.value("flash", _("Flash storage (persists after reboot)"));
+  o.value("tmp", _("RAM (/tmp, re-downloads after reboot)"));
+  o.default = "flash";
   o.rmempty = false;
 
   o = section.taboption(
@@ -1365,6 +1429,7 @@ function createSettingsContent(section) {
     ),
   );
   o.depends("enable_yacd_wan_access", "1");
+  o.password = true;
   o.rmempty = false;
 
   o = section.taboption(

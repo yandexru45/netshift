@@ -1182,6 +1182,7 @@ var NetShift;
     AvailableMethods2["DNS_BENCHMARK"] = "dns_benchmark";
     AvailableMethods2["GET_COMMUNITY_CATALOG"] = "get_community_catalog";
     AvailableMethods2["GET_SUBSCRIPTION_INFO"] = "get_subscription_info";
+    AvailableMethods2["GET_VPN_STATUS"] = "get_vpn_status";
     AvailableMethods2["CHECK_NFT_RULES"] = "check_nft_rules";
     AvailableMethods2["GET_STATUS"] = "get_status";
     AvailableMethods2["CHECK_SING_BOX"] = "check_sing_box";
@@ -1208,6 +1209,8 @@ var NetShift;
     AvailableClashAPIMethods2["GET_CONNECTIONS"] = "get_connections";
     AvailableClashAPIMethods2["CLOSE_CONNECTION"] = "close_connection";
     AvailableClashAPIMethods2["CLOSE_CONNECTIONS"] = "close_connections";
+    AvailableClashAPIMethods2["UPGRADE_UI"] = "upgrade_ui";
+    AvailableClashAPIMethods2["UI_STATUS"] = "ui_status";
   })(AvailableClashAPIMethods = NetShift2.AvailableClashAPIMethods || (NetShift2.AvailableClashAPIMethods = {}));
 })(NetShift || (NetShift = {}));
 
@@ -1355,8 +1358,8 @@ var NetShiftShellMethods = {
     NetShift.AvailableMethods.CHECK_ROUTE,
     source ? [target, source] : [target],
     void 0,
-    // Replaying the rules runs the core a few times: do not hold other calls.
-    { nobatch: true }
+    // Replaying the rules may download cold remote .srs lists on slow routers.
+    { nobatch: true, timeout: 6e4 }
   ),
   // Synchronous verdict (<18s worst case: 2s group + 4s latency + 2s TCP +
   // up to two ~5s live cure trials), well below rpcd's ~30s RPC wall.
@@ -1446,6 +1449,12 @@ var NetShiftShellMethods = {
   ),
   getCommunityCatalog: async () => callBaseMethod(NetShift.AvailableMethods.GET_COMMUNITY_CATALOG),
   getSubscriptionInfo: async () => callBaseMethod(NetShift.AvailableMethods.GET_SUBSCRIPTION_INFO),
+  getVpnStatus: async () => callBaseMethod(
+    NetShift.AvailableMethods.GET_VPN_STATUS,
+    [],
+    void 0,
+    { nobatch: true }
+  ),
   checkNftRules: async () => callBaseMethod(
     NetShift.AvailableMethods.CHECK_NFT_RULES
   ),
@@ -1480,6 +1489,18 @@ var NetShiftShellMethods = {
     group,
     proxy
   ]),
+  getClashUIStatus: async () => callBaseMethod(
+    NetShift.AvailableMethods.CLASH_API,
+    [NetShift.AvailableClashAPIMethods.UI_STATUS],
+    void 0,
+    { nobatch: true }
+  ),
+  upgradeClashUI: async () => callBaseMethod(
+    NetShift.AvailableMethods.CLASH_API,
+    [NetShift.AvailableClashAPIMethods.UPGRADE_UI],
+    void 0,
+    { nobatch: true, timeout: 6e4 }
+  ),
   restart: async () => callBaseMethod(
     NetShift.AvailableMethods.RESTART,
     [],
@@ -1921,6 +1942,23 @@ async function getDashboardSections() {
   const activeSections = configSections.filter(
     (section) => section.connection_type !== "block" && section.connection_type !== "exclusion" && section.connection_type !== "dns" && section[".type"] !== "settings" && section.disabled !== "1"
   );
+  let vpnStatuses = {};
+  if (activeSections.some((section) => section.connection_type === "vpn")) {
+    try {
+      const vpnResponse = await NetShiftShellMethods.getVpnStatus();
+      if (vpnResponse.success) {
+        vpnStatuses = parseVpnStatus(vpnResponse.data);
+      }
+    } catch {
+      vpnStatuses = {};
+    }
+  }
+  const proxiesByCode = new Map(
+    proxies.map((proxy) => [proxy.code, proxy.value])
+  );
+  const sectionsByName = new Map(
+    configSections.map((section) => [section[".name"], section])
+  );
   const data = activeSections.map((section) => {
     if (section.connection_type === "proxy") {
       if (section.proxy_config_type === "url") {
@@ -2037,11 +2075,17 @@ async function getDashboardSections() {
         };
       }
       if (section.proxy_config_type === "subscription") {
+        const sourceSection = section.subscription_source_section ? sectionsByName.get(section.subscription_source_section) : void 0;
+        const scheduleSection = sourceSection?.connection_type === "proxy" && sourceSection.proxy_config_type === "subscription" ? sourceSection : section;
         return {
           ...buildSubscriptionOutboundGroup(section[".name"], proxies),
           isSubscription: true,
           ...section.subscription_source_section ? {
             subscriptionSourceSection: section.subscription_source_section
+          } : {},
+          subscriptionUpdateInterval: scheduleSection.subscription_update_interval || "1h",
+          ...scheduleSection.subscription_update_time ? {
+            subscriptionUpdateTime: scheduleSection.subscription_update_time
           } : {}
         };
       }
@@ -2050,6 +2094,7 @@ async function getDashboardSections() {
       const outbound = proxies.find(
         (proxy) => proxy.code === `${section[".name"]}-out`
       );
+      const vpnStatus = vpnStatuses[section[".name"]];
       return {
         withTagSelect: false,
         code: outbound?.code || section[".name"],
@@ -2062,7 +2107,8 @@ async function getDashboardSections() {
             type: outbound?.value?.type || "",
             selected: true
           }
-        ]
+        ],
+        ...vpnStatus ? { vpnStatus } : {}
       };
     }
     return {
@@ -2072,18 +2118,38 @@ async function getDashboardSections() {
       outbounds: []
     };
   });
-  const flagged = data.map((group, index) => ({
-    ...group,
-    sectionName: group.displayName,
-    connectionType: activeSections[index]?.connection_type,
-    outbounds: group.outbounds.map((outbound) => ({
+  const flagged = data.map((group, index) => {
+    const sectionConfig = activeSections[index];
+    const flaggedOutbounds = group.outbounds.map((outbound) => ({
       ...outbound,
       displayName: withCountryFlag(
         outbound.displayName,
         geoipFlags[outbound.code]
       )
-    }))
-  }));
+    }));
+    const displayNamesByCode = /* @__PURE__ */ new Map();
+    for (const outbound of flaggedOutbounds) {
+      displayNamesByCode.set(outbound.code, outbound.displayName);
+    }
+    for (const subgroup of group.subgroups ?? []) {
+      for (const outbound of subgroup.outbounds) {
+        displayNamesByCode.set(outbound.code, outbound.displayName);
+      }
+    }
+    const selectionInfo = sectionConfig?.connection_type === "proxy" ? describeSectionSelection(
+      sectionConfig[".name"],
+      sectionConfig,
+      proxiesByCode,
+      displayNamesByCode
+    ) : void 0;
+    return {
+      ...group,
+      sectionName: group.displayName,
+      connectionType: sectionConfig?.connection_type,
+      outbounds: flaggedOutbounds,
+      ...selectionInfo ? { selectionInfo } : {}
+    };
+  });
   return {
     success: true,
     data: flagged
@@ -2094,7 +2160,10 @@ async function getDashboardSections() {
 async function getClashApiSecret() {
   const sections = await getConfigSections();
   const settings = sections.find((section) => section[".type"] === "settings");
-  return settings?.yacd_secret_key || "";
+  if (settings?.enable_yacd === "1" && settings?.enable_yacd_wan_access === "1" && settings?.yacd_secret_key) {
+    return settings.yacd_secret_key;
+  }
+  return "";
 }
 
 // src/netshift/methods/custom/index.ts
@@ -3944,23 +4013,106 @@ function parseSubscriptionInfo(stdout) {
     if (!Array.isArray(entries)) {
       continue;
     }
-    result[section] = entries.filter((entry) => entry && typeof entry === "object").map((entry) => ({
-      upload: asNumberOrNull(entry.upload),
-      download: asNumberOrNull(entry.download),
-      total: asNumberOrNull(entry.total),
-      expire: asNumberOrNull(entry.expire),
-      title: typeof entry.title === "string" ? entry.title : null,
-      ...["ok", "unreachable", "failed"].includes(entry.refreshState) ? {
-        refreshState: entry.refreshState,
-        usingCache: entry.usingCache === true,
-        lastSuccess: asNumberOrNull(entry.lastSuccess) ?? 0,
-        feedNumber: asNumberOrNull(entry.feedNumber) ?? void 0
-      } : {}
-    }));
+    result[section] = entries.filter((entry) => entry && typeof entry === "object").map((entry) => {
+      const lastSuccess = asNumberOrNull(entry.lastSuccess) ?? asNumberOrNull(entry.lastRefresh);
+      const updateHours = asNumberOrNull(entry.updateHours);
+      const hasRefreshState = ["ok", "unreachable", "failed"].includes(
+        entry.refreshState
+      );
+      return {
+        upload: asNumberOrNull(entry.upload),
+        download: asNumberOrNull(entry.download),
+        total: asNumberOrNull(entry.total),
+        expire: asNumberOrNull(entry.expire),
+        title: typeof entry.title === "string" ? entry.title : null,
+        ...updateHours !== null && updateHours > 0 ? { updateHours } : {},
+        ...hasRefreshState ? {
+          refreshState: entry.refreshState,
+          usingCache: entry.usingCache === true,
+          lastSuccess: lastSuccess ?? 0,
+          feedNumber: asNumberOrNull(entry.feedNumber) ?? void 0
+        } : lastSuccess !== null && lastSuccess > 0 ? { lastSuccess } : {}
+      };
+    });
   }
   return result;
 }
 var DAY_SECONDS = 86400;
+var HOUR_SECONDS = 3600;
+var MINUTE_SECONDS = 60;
+var DEFAULT_PROVIDER_UPDATE_HOURS = 24;
+var INTERVAL_SECONDS = {
+  "30m": 30 * MINUTE_SECONDS,
+  "1h": HOUR_SECONDS,
+  "3h": 3 * HOUR_SECONDS,
+  "6h": 6 * HOUR_SECONDS,
+  "12h": 12 * HOUR_SECONDS,
+  "1d": DAY_SECONDS
+};
+function fmt(template, ...args) {
+  let index = 0;
+  return template.replace(/%s/g, () => String(args[index++] ?? ""));
+}
+function subscriptionIntervalSeconds(interval, updateHours) {
+  const key = interval || "1h";
+  if (key in INTERVAL_SECONDS) {
+    return INTERVAL_SECONDS[key];
+  }
+  if (key === "provider") {
+    const hours = typeof updateHours === "number" && Number.isFinite(updateHours) && updateHours >= 1 && updateHours <= 720 ? updateHours : DEFAULT_PROVIDER_UPDATE_HOURS;
+    return hours * HOUR_SECONDS;
+  }
+  return null;
+}
+function formatSubscriptionSchedule(interval, time, updateHours) {
+  const key = interval || "1h";
+  switch (key) {
+    case "30m":
+      return _("Every 30 minutes");
+    case "1h":
+      return _("Every hour");
+    case "3h":
+      return _("Every 3 hours");
+    case "6h":
+      return _("Every 6 hours");
+    case "12h":
+      return _("Every 12 hours");
+    case "1d":
+      return time ? `${_("Every day")} (${time})` : _("Every day");
+    case "provider": {
+      const hours = typeof updateHours === "number" && Number.isFinite(updateHours) && updateHours >= 1 && updateHours <= 720 ? updateHours : DEFAULT_PROVIDER_UPDATE_HOURS;
+      return fmt(_("Provider (%sh)"), hours);
+    }
+    default:
+      return null;
+  }
+}
+function formatRelativeAge(timestampSec, nowSec) {
+  if (!timestampSec || timestampSec <= 0 || timestampSec > nowSec) {
+    return null;
+  }
+  const diff = Math.floor(nowSec - timestampSec);
+  if (diff < MINUTE_SECONDS) {
+    return _("just now");
+  }
+  if (diff < HOUR_SECONDS) {
+    return fmt(_("%sm ago"), Math.floor(diff / MINUTE_SECONDS));
+  }
+  if (diff < DAY_SECONDS) {
+    return fmt(_("%sh ago"), Math.floor(diff / HOUR_SECONDS));
+  }
+  return fmt(_("%sd ago"), Math.floor(diff / DAY_SECONDS));
+}
+function isSubscriptionStale(lastSuccess, interval, nowSec, updateHours) {
+  if (!lastSuccess || lastSuccess <= 0 || lastSuccess > nowSec) {
+    return false;
+  }
+  const intervalSec = subscriptionIntervalSeconds(interval, updateHours);
+  if (!intervalSec) {
+    return false;
+  }
+  return nowSec - lastSuccess > 2 * intervalSec;
+}
 function describeSubscriptionInfo(info, now) {
   const hasUsage = info.upload !== null || info.download !== null;
   const used = hasUsage ? (info.upload ?? 0) + (info.download ?? 0) : null;
@@ -3983,6 +4135,201 @@ function describeSubscriptionInfo(info, now) {
   };
 }
 
+// src/helpers/dashboardSelection.ts
+var DEFAULT_URLTEST_TOLERANCE_MS = 50;
+var MAX_GROUP_HOPS = 8;
+function fmt2(template, ...args) {
+  let index = 0;
+  return template.replace(/%s/g, () => String(args[index++] ?? ""));
+}
+function isGroupType2(proxy) {
+  const type = proxy?.type?.toLowerCase();
+  return type === "selector" || type === "urltest" || type === "fallback";
+}
+function isUrlTestType(proxy) {
+  return proxy?.type?.toLowerCase() === "urltest";
+}
+function latestDelay(proxy) {
+  const history = proxy?.history;
+  if (!Array.isArray(history) || history.length === 0) {
+    return 0;
+  }
+  return history[history.length - 1]?.delay || 0;
+}
+function resolveLeafCode(startCode, proxies) {
+  const visited = /* @__PURE__ */ new Set();
+  let current2 = startCode;
+  for (let hop = 0; hop < MAX_GROUP_HOPS && current2; hop += 1) {
+    if (visited.has(current2)) {
+      return void 0;
+    }
+    visited.add(current2);
+    const proxy = proxies.get(current2);
+    if (!proxy) {
+      return current2;
+    }
+    if (!isGroupType2(proxy)) {
+      return current2;
+    }
+    if (!proxy.now) {
+      return void 0;
+    }
+    current2 = proxy.now;
+  }
+  return current2 && !isGroupType2(proxies.get(current2)) ? current2 : void 0;
+}
+function findGroupOrNodeDelay(code, proxies) {
+  const proxy = proxies.get(code);
+  const leaf = resolveLeafCode(code, proxies);
+  const leafDelay = leaf ? latestDelay(proxies.get(leaf)) : 0;
+  if (leafDelay > 0) {
+    return leafDelay;
+  }
+  const groupDelay = latestDelay(proxy);
+  if (groupDelay > 0) {
+    return groupDelay;
+  }
+  let best = 0;
+  for (const memberCode of proxy?.all ?? []) {
+    const memberDelay = latestDelay(proxies.get(memberCode));
+    if (memberDelay > 0 && (best === 0 || memberDelay < best)) {
+      best = memberDelay;
+    }
+  }
+  return best;
+}
+function describeSectionSelection(sectionName, options, proxies, displayNamesByCode) {
+  const failoverProxy = proxies.get(`${sectionName}-out-failover`);
+  const failoverActive = failoverProxy?.now === "direct-out";
+  const selector = proxies.get(`${sectionName}-out`);
+  if (!selector || !Array.isArray(selector.all) || selector.all.length === 0) {
+    return failoverActive ? { mode: "single", failoverActive: true } : void 0;
+  }
+  const nameOf = (code) => {
+    if (!code) {
+      return void 0;
+    }
+    return displayNamesByCode?.get(code) || proxies.get(code)?.name || code;
+  };
+  const urltestCode = `${sectionName}-urltest-out`;
+  const stableCode = `${sectionName}-stable-out`;
+  const hasUrltest = selector.all.includes(urltestCode) && proxies.has(urltestCode);
+  const hasStable = selector.all.includes(stableCode) && proxies.has(stableCode);
+  const crossGroupUrltest = selector.all.find(
+    (code) => code.startsWith("\u26A1 ") && isUrlTestType(proxies.get(code))
+  );
+  let defaultAutoCode;
+  if (options.stable_selection === "1" && hasStable) {
+    defaultAutoCode = stableCode;
+  } else if (hasUrltest) {
+    defaultAutoCode = urltestCode;
+  } else if (hasStable) {
+    defaultAutoCode = stableCode;
+  } else if (crossGroupUrltest) {
+    defaultAutoCode = crossGroupUrltest;
+  }
+  const now = selector.now;
+  const parsedTolerance = Number(options.urltest_tolerance);
+  const toleranceMs = Number.isFinite(parsedTolerance) && parsedTolerance > 0 ? parsedTolerance : DEFAULT_URLTEST_TOLERANCE_MS;
+  if (options.priority_mode === "1") {
+    const leaf = now ? resolveLeafCode(now, proxies) : void 0;
+    return {
+      mode: "priority",
+      failoverActive,
+      ...leaf ? { activeNodeName: nameOf(leaf) } : {}
+    };
+  }
+  if (now && now === stableCode) {
+    const leaf = resolveLeafCode(stableCode, proxies);
+    return {
+      mode: "auto_stable",
+      failoverActive,
+      autoGroupCode: stableCode,
+      ...leaf && leaf !== stableCode ? { activeNodeName: nameOf(leaf) } : {}
+    };
+  }
+  if (now && (now === urltestCode || now === defaultAutoCode || !defaultAutoCode && isUrlTestType(proxies.get(now)))) {
+    const leaf = resolveLeafCode(now, proxies);
+    return {
+      mode: "auto_fastest",
+      failoverActive,
+      autoGroupCode: now,
+      toleranceMs,
+      ...leaf && leaf !== now ? { activeNodeName: nameOf(leaf) } : {}
+    };
+  }
+  if (now && defaultAutoCode) {
+    const pinnedDelay = findGroupOrNodeDelay(now, proxies);
+    const autoDelay = findGroupOrNodeDelay(defaultAutoCode, proxies);
+    const deltaVsAutoMs = pinnedDelay > 0 && autoDelay > 0 ? pinnedDelay - autoDelay : null;
+    const selectedName = nameOf(now);
+    const leaf = resolveLeafCode(now, proxies);
+    const leafName = leaf && leaf !== now ? nameOf(leaf) : void 0;
+    const activeNodeName = selectedName && leafName && leafName !== selectedName ? `${selectedName} \u2192 ${leafName}` : selectedName;
+    return {
+      mode: "manual",
+      failoverActive,
+      ...activeNodeName ? { activeNodeName } : {},
+      autoGroupCode: defaultAutoCode,
+      deltaVsAutoMs
+    };
+  }
+  if (failoverActive) {
+    return { mode: "single", failoverActive: true };
+  }
+  return void 0;
+}
+function formatSelectionReason(info) {
+  switch (info.mode) {
+    case "auto_fastest":
+      if (info.activeNodeName && info.toleranceMs) {
+        return fmt2(
+          _("Auto (fastest): %s \xB7 tolerance %s ms"),
+          info.activeNodeName,
+          info.toleranceMs
+        );
+      }
+      if (info.toleranceMs) {
+        return fmt2(_("Auto (fastest) \xB7 tolerance %s ms"), info.toleranceMs);
+      }
+      return _("Auto (fastest)");
+    case "auto_stable":
+      if (info.activeNodeName) {
+        return fmt2(_("Auto (stable): %s"), info.activeNodeName);
+      }
+      return _("Auto (stable)");
+    case "priority":
+      if (info.activeNodeName) {
+        return fmt2(_("Priority mode (list order): %s"), info.activeNodeName);
+      }
+      return _("Priority mode (list order)");
+    case "manual":
+      if (info.activeNodeName && typeof info.deltaVsAutoMs === "number") {
+        const sign = info.deltaVsAutoMs > 0 ? "+" : "";
+        return fmt2(
+          _("Manual selection: %s (%s%s ms vs auto)"),
+          info.activeNodeName,
+          sign,
+          info.deltaVsAutoMs
+        );
+      }
+      if (info.activeNodeName) {
+        return fmt2(_("Manual selection: %s"), info.activeNodeName);
+      }
+      if (typeof info.deltaVsAutoMs === "number") {
+        const sign = info.deltaVsAutoMs > 0 ? "+" : "";
+        return fmt2(
+          _("Manual selection (%s%s ms vs auto)"),
+          sign,
+          info.deltaVsAutoMs
+        );
+      }
+      return _("Manual selection");
+    default:
+      return null;
+  }
+}
+
 // src/helpers/prettyBytes.ts
 function prettyBytes(n) {
   const UNITS = ["B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"];
@@ -3993,6 +4340,214 @@ function prettyBytes(n) {
   n = Number((n / Math.pow(1e3, exponent)).toPrecision(3));
   const unit = UNITS[exponent];
   return n + " " + unit;
+}
+
+// src/helpers/vpnStatus.ts
+var VPN_HANDSHAKE_STALE_SECONDS = 180;
+function fmt3(template, ...args) {
+  let index = 0;
+  return template.replace(/%s/g, () => String(args[index++] ?? ""));
+}
+function asNonNegativeNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+function asProto(value) {
+  if (value === "amneziawg" || value === "wireguard") {
+    return value;
+  }
+  return "other";
+}
+function parseVpnStatus(input) {
+  let raw = input;
+  if (typeof input === "string") {
+    try {
+      raw = JSON.parse(input);
+    } catch {
+      return {};
+    }
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+  const result = {};
+  for (const [section, entry] of Object.entries(raw)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      continue;
+    }
+    const record = entry;
+    result[section] = {
+      interface: typeof record.interface === "string" ? record.interface : "",
+      up: record.up === true,
+      operstate: typeof record.operstate === "string" ? record.operstate : "",
+      rx_bytes: asNonNegativeNumber(record.rx_bytes),
+      tx_bytes: asNonNegativeNumber(record.tx_bytes),
+      proto: asProto(record.proto),
+      endpoint: typeof record.endpoint === "string" ? record.endpoint : "",
+      latest_handshake: asNonNegativeNumber(record.latest_handshake)
+    };
+  }
+  return result;
+}
+function formatHandshakeAge(latestHandshake, nowSec) {
+  if (!latestHandshake || latestHandshake <= 0) {
+    return null;
+  }
+  const diff = Math.max(0, Math.floor(nowSec - latestHandshake));
+  if (diff < 60) {
+    return fmt3(_("%ss ago"), diff);
+  }
+  if (diff < 3600) {
+    return fmt3(_("%sm ago"), Math.floor(diff / 60));
+  }
+  if (diff < 86400) {
+    return fmt3(_("%sh ago"), Math.floor(diff / 3600));
+  }
+  return fmt3(_("%sd ago"), Math.floor(diff / 86400));
+}
+function describeVpnStatus(status, nowSec) {
+  const isWgFamily = status.proto === "amneziawg" || status.proto === "wireguard";
+  const protocolLabel = status.proto === "amneziawg" ? "AmneziaWG" : status.proto === "wireguard" ? "WireGuard" : status.interface || "VPN";
+  const handshakeAge = formatHandshakeAge(status.latest_handshake, nowSec);
+  const handshakeStale = status.latest_handshake > 0 && nowSec - status.latest_handshake > VPN_HANDSHAKE_STALE_SECONDS;
+  return {
+    up: status.up,
+    stateLabel: status.up ? "UP" : "DOWN",
+    protocolLabel,
+    interfaceName: status.interface,
+    endpoint: status.endpoint,
+    handshakeAge,
+    handshakeStale,
+    noHandshake: isWgFamily && status.latest_handshake === 0,
+    rxText: prettyBytes(status.rx_bytes),
+    txText: prettyBytes(status.tx_bytes)
+  };
+}
+
+// src/helpers/serverCheck.ts
+function formatServerCheckError(errorCode) {
+  switch (errorCode) {
+    case "unknown_section":
+      return _("Unknown section");
+    case "not_proxy_section":
+    case "connection_type":
+      return _("Not a proxy section");
+    case "panic_mode":
+      return _("NetShift is in panic mode");
+    case "service_stopped":
+      return _("The service is not running");
+    case "no_config":
+      return _("No generated sing-box configuration");
+    case "no_server_outbound":
+      return _("No server outbound found for this section");
+    case "no_result":
+      return _("The check returned no result");
+    case "trial_error":
+      return _("The live cure trial failed to run");
+    default:
+      return _("The test could not be run");
+  }
+}
+function formatServerCheckVerdict(entry) {
+  switch (entry.verdict) {
+    case "works":
+      return _("works (%s ms)").format(entry.delay_ms ?? 0);
+    case "dpi_block":
+      return _(
+        "blocked by the provider: TCP connects, the traffic does not get through"
+      );
+    case "no_answer":
+      return _("no answer: the server does not accept TCP connections");
+    case "timeout":
+      return _("the check did not finish in time");
+    default:
+      return entry.verdict ?? "";
+  }
+}
+function formatServerCheckSuggestion(suggestionCode) {
+  switch (suggestionCode) {
+    case "trial_helped_record_fragment":
+      return _(
+        'Live trial confirmed: enable "Cure: rewrite the TLS greeting into small records".'
+      );
+    case "trial_helped_fragment":
+      return _(
+        'Live trial confirmed: enable "Cure: split the TLS greeting into TCP segments".'
+      );
+    case "trial_failed":
+      return _(
+        "Neither ClientHello split nor record fragmentation helped in the live trial."
+      );
+    case "trial_failed_try_spoof":
+      return _(
+        'ClientHello split and record fragmentation did not help in the live trial; try "Cure: mask with a whitelisted SNI" (sing-box 1.14+).'
+      );
+    case "trial_error":
+      return _(
+        "The live cure trial could not run; try enabling ClientHello cures manually."
+      );
+    case "both_cures_on_try_spoof":
+      return _(
+        'Both ClientHello split and record fragmentation are already enabled; try "Cure: mask with a whitelisted SNI" (sing-box 1.14+).'
+      );
+    case "no_tls_check_server":
+      return _(
+        "This outbound does not use TLS (or uses QUIC), so ClientHello cures do not apply."
+      );
+    case "try_record_fragment":
+      return _(
+        'Try enabling "Cure: rewrite the TLS greeting into small records".'
+      );
+    case "try_fragment":
+      return _(
+        'Try enabling "Cure: split the TLS greeting into TCP segments".'
+      );
+    case "try_cures":
+      return _(
+        'Try enabling ClientHello cures ("Cure: split the TLS greeting" or "Cure: rewrite the TLS greeting into small records").'
+      );
+    case "tcp_unreachable":
+      return _(
+        "The server did not accept a TCP connection; check the server address, port, and firewall."
+      );
+    case "timeout":
+      return _("The section check exceeded its time budget.");
+    case "none":
+    default:
+      return "";
+  }
+}
+function formatCureTrialPrefix(trial) {
+  if (!trial) {
+    return "";
+  }
+  if (trial.tried) {
+    return trial.helped ? "\u2705 " : "\u26A0\uFE0F ";
+  }
+  if (trial.error_code === "trial_error") {
+    return "\u26A0\uFE0F ";
+  }
+  return "";
+}
+function formatServerCheckMessage(messageCode) {
+  switch (messageCode) {
+    case "idle":
+      return _("No server check has run yet");
+    case "checking":
+      return _("Server check started");
+    case "already_running":
+      return _("A server check is already running");
+    case "no_sections":
+      return _("No proxy sections to check");
+    case "done":
+      return _("Server check finished");
+    case "worker_gone":
+      return _("The check did not finish (its worker is gone)");
+    default:
+      return "";
+  }
+}
+function canWriteNetshift() {
+  return typeof L !== "undefined" && typeof L.hasViewPermission === "function" ? L.hasViewPermission() : true;
 }
 
 // src/netshift/tabs/dashboard/partials/renderSections.ts
@@ -4057,12 +4612,33 @@ function renderSkeleton(style) {
     style: `${style}; --skeleton-phase: -${phase}ms`
   });
 }
-function renderSubscriptionInfo(infos) {
+function fmt4(template, ...args) {
+  let index = 0;
+  return template.replace(/%s/g, () => String(args[index++] ?? ""));
+}
+function renderSubscriptionInfo(infos, section) {
   const now = Math.floor(Date.now() / 1e3);
+  const interval = section.subscriptionUpdateInterval;
+  const updateTime = section.subscriptionUpdateTime;
+  if (infos.length === 0) {
+    const schedule = formatSubscriptionSchedule(interval, updateTime);
+    if (!schedule) {
+      return null;
+    }
+    return E("div", { class: "pdk_dashboard-page__subscription-info" }, [
+      E("div", { class: "pdk_dashboard-page__subscription-info__row" }, [
+        E(
+          "span",
+          { class: "pdk_dashboard-page__subscription-info__text" },
+          `${_("Schedule")}: ${schedule}`
+        )
+      ])
+    ]);
+  }
   return E(
     "div",
     { class: "pdk_dashboard-page__subscription-info" },
-    infos.map((info) => {
+    infos.map((info, index) => {
       const line = describeSubscriptionInfo(info, now);
       const parts = [];
       if (line.used !== null) {
@@ -4081,24 +4657,47 @@ function renderSubscriptionInfo(infos) {
         parts.push(_("Failed to update subscription"));
       }
       if (info.usingCache) parts.push(_("Using cached servers"));
-      if (info.lastSuccess && info.lastSuccess > 0 && info.lastSuccess <= now) {
-        parts.push(
-          _("Last successful refresh: %s").format(
-            new Date(info.lastSuccess * 1e3).toLocaleString()
-          )
-        );
+      const schedule = index === 0 || interval === "provider" ? formatSubscriptionSchedule(interval, updateTime, info.updateHours) : null;
+      if (schedule) {
+        parts.push(`${_("Schedule")}: ${schedule}`);
       }
-      const feedLabel = line.title || (info.feedNumber ? _("Feed %s").format(info.feedNumber) : "");
+      const age = formatRelativeAge(info.lastSuccess, now);
+      const exactTime = info.lastSuccess && info.lastSuccess > 0 && info.lastSuccess <= now ? new Date(info.lastSuccess * 1e3).toLocaleString() : "";
+      if (age) {
+        parts.push(fmt4(_("Updated %s"), age));
+      }
+      const stale = isSubscriptionStale(
+        info.lastSuccess,
+        interval,
+        now,
+        info.updateHours
+      );
+      const feedLabel = line.title || (info.feedNumber ? fmt4(_("Feed %s"), info.feedNumber) : "");
       const name = infos.length > 1 && feedLabel ? `${feedLabel}: ` : "";
       const text2 = E(
         "span",
         {
-          class: `pdk_dashboard-page__subscription-info__text${line.exhausted ? " pdk_dashboard-page__subscription-info__text--exhausted" : ""}`
+          class: `pdk_dashboard-page__subscription-info__text${line.exhausted ? " pdk_dashboard-page__subscription-info__text--exhausted" : ""}`,
+          ...exactTime ? { title: fmt4(_("Last successful refresh: %s"), exactTime) } : {}
         },
         name + parts.join(" \xB7 ")
       );
       return E("div", { class: "pdk_dashboard-page__subscription-info__row" }, [
-        text2,
+        E("div", { class: "pdk_dashboard-page__subscription-info__line" }, [
+          text2,
+          ...stale ? [
+            E(
+              "span",
+              {
+                class: "pdk_dashboard-page__pill pdk_dashboard-page__pill--warning",
+                title: _(
+                  "Subscription cache is older than twice the configured update interval"
+                )
+              },
+              _("Stale")
+            )
+          ] : []
+        ]),
         ...line.percent !== null ? [
           E(
             "div",
@@ -4114,6 +4713,78 @@ function renderSubscriptionInfo(infos) {
       ]);
     })
   );
+}
+function renderSelectionStatus(section, onChooseOutbound) {
+  const info = section.selectionInfo;
+  if (!info) {
+    return null;
+  }
+  const reason = formatSelectionReason(info);
+  const showReturnAuto = info.mode === "manual" && Boolean(info.autoGroupCode) && canWriteNetshift();
+  if (!info.failoverActive && !reason && !showReturnAuto) {
+    return null;
+  }
+  return E("div", { class: "pdk_dashboard-page__meta-bar" }, [
+    ...info.failoverActive ? [
+      E(
+        "span",
+        {
+          class: "pdk_dashboard-page__pill pdk_dashboard-page__pill--warning"
+        },
+        _("Failover: Direct \u2014 servers unavailable")
+      )
+    ] : [],
+    ...reason ? [E("span", { class: "pdk_dashboard-page__meta-bar__text" }, reason)] : [],
+    ...showReturnAuto ? [
+      renderButton({
+        text: _("Return to auto"),
+        onClick: () => onChooseOutbound(section.code, info.autoGroupCode),
+        classNames: ["pdk_dashboard-page__return-auto"]
+      })
+    ] : []
+  ]);
+}
+function renderVpnStatusBar(vpnStatus) {
+  const now = Math.floor(Date.now() / 1e3);
+  const summary = describeVpnStatus(vpnStatus, now);
+  const protoText = summary.interfaceName && summary.protocolLabel !== summary.interfaceName ? `${summary.protocolLabel} \xB7 ${summary.interfaceName}` : summary.protocolLabel;
+  return E("div", { class: "pdk_dashboard-page__meta-bar" }, [
+    E(
+      "span",
+      {
+        class: `pdk_dashboard-page__pill ${summary.up ? "pdk_dashboard-page__pill--up" : "pdk_dashboard-page__pill--down"}`
+      },
+      summary.stateLabel
+    ),
+    E("span", { class: "pdk_dashboard-page__meta-bar__item" }, protoText),
+    ...summary.handshakeAge ? [
+      E(
+        "span",
+        {
+          class: `pdk_dashboard-page__meta-bar__item${summary.handshakeStale ? " pdk_dashboard-page__meta-bar__item--warning" : ""}`
+        },
+        fmt4(_("Handshake: %s"), summary.handshakeAge)
+      )
+    ] : summary.noHandshake ? [
+      E(
+        "span",
+        { class: "pdk_dashboard-page__meta-bar__item" },
+        _("No handshake")
+      )
+    ] : [],
+    ...summary.endpoint ? [
+      E(
+        "span",
+        { class: "pdk_dashboard-page__meta-bar__item" },
+        summary.endpoint
+      )
+    ] : [],
+    E(
+      "span",
+      { class: "pdk_dashboard-page__meta-bar__item" },
+      `RX ${summary.rxText} / TX ${summary.txText}`
+    )
+  ]);
 }
 function renderDefaultState({
   section,
@@ -4217,6 +4888,8 @@ function renderDefaultState({
     list.dataset.listKey = key;
     return list;
   }
+  const selectionBar = renderSelectionStatus(section, onChooseOutbound);
+  const subscriptionBar = subscriptionInfo.length > 0 || section.isSubscription ? renderSubscriptionInfo(subscriptionInfo, section) : null;
   return E("div", { class: "card pdk_dashboard-page__outbound-section" }, [
     // Title with test latency
     E("div", { class: "pdk_dashboard-page__outbound-section__title-section" }, [
@@ -4249,7 +4922,9 @@ function renderDefaultState({
         })
       ])
     ]),
-    ...subscriptionInfo.length > 0 ? [renderSubscriptionInfo(subscriptionInfo)] : [],
+    ...selectionBar ? [selectionBar] : [],
+    ...section.vpnStatus ? [renderVpnStatusBar(section.vpnStatus)] : [],
+    ...subscriptionBar ? [subscriptionBar] : [],
     renderOutbounds(section.outbounds, section.code),
     ...(section.subgroups ?? []).map(
       (subgroup) => E("div", { class: "pdk_dashboard-page__outbound-subgroup" }, [
@@ -5811,6 +6486,66 @@ var styles3 = `
     grid-row-gap: 3px;
 }
 
+.pdk_dashboard-page__subscription-info__line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.pdk_dashboard-page__meta-bar {
+    margin-top: 6px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    font-size: 0.9em;
+}
+
+.pdk_dashboard-page__meta-bar__text,
+.pdk_dashboard-page__meta-bar__item {
+    opacity: 0.85;
+    overflow-wrap: anywhere;
+}
+
+.pdk_dashboard-page__meta-bar__item--warning {
+    color: var(--ns-warning, orange);
+    opacity: 1;
+    font-weight: 600;
+}
+
+.pdk_dashboard-page__pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 6px;
+    font-size: 0.85em;
+    font-weight: 600;
+    line-height: 1.4;
+    border: 1px solid var(--ns-card-border, gray);
+}
+
+.pdk_dashboard-page__pill--up {
+    color: var(--ns-success, green);
+    border-color: var(--ns-success, green);
+}
+
+.pdk_dashboard-page__pill--down {
+    color: var(--ns-error, red);
+    border-color: var(--ns-error, red);
+}
+
+.pdk_dashboard-page__pill--warning {
+    color: var(--ns-warning, orange);
+    border-color: var(--ns-warning, orange);
+}
+
+.pdk_dashboard-page__return-auto {
+    padding: 2px 8px;
+    font-size: 0.9em;
+    min-height: 0;
+}
+
 .pdk_dashboard-page__subscription-info__text {
     opacity: 0.85;
     overflow-wrap: anywhere;
@@ -6603,6 +7338,9 @@ function describeRouteCheck(result) {
   } else {
     lines.push(_("Goes directly, not through any section"));
   }
+  if (result.active_node) {
+    lines.push(`${_("Active node")}: ${result.active_node}`);
+  }
   if (result.rule_set) {
     lines.push(`${_("Matched list")}: ${result.rule_set}`);
   }
@@ -6619,6 +7357,23 @@ function describeRouteCheck(result) {
       lines.push(`${_("DNS server")}: ${result.dns.server}`);
     }
   }
+  if (Array.isArray(result.shadowed_matches) && result.shadowed_matches.length) {
+    const shadowed = result.shadowed_matches.filter(
+      (item) => item && typeof item === "object" && Boolean(item.section || item.via || item.match)
+    ).map((item) => {
+      const target = item.section || item.via || "?";
+      const details = [
+        item.via && item.via !== target ? item.via : "",
+        item.match || ""
+      ].filter(Boolean);
+      return details.length > 0 ? `${target} (${details.join(", ")})` : target;
+    });
+    if (shadowed.length > 0) {
+      lines.push(
+        `${_("Also matched by lower-priority sections")}: ${shadowed.join("; ")}`
+      );
+    }
+  }
   if (result.incomplete) {
     lines.push(
       _(
@@ -6629,7 +7384,271 @@ function describeRouteCheck(result) {
   return lines;
 }
 
+// src/helpers/withTimeout.ts
+async function withTimeout(promise, timeoutMs, operationName, timeoutMessage = _("Operation timed out")) {
+  let timeoutId;
+  const start = performance.now();
+  const timeoutPromise = new Promise((_2, reject) => {
+    timeoutId = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    clearTimeout(timeoutId);
+    const elapsed = performance.now() - start;
+    logger.info("[SHELL]", `[${operationName}] took ${elapsed.toFixed(2)} ms`);
+  }
+}
+
+// src/helpers/executeShellCommand.ts
+var execNoBatchRpc;
+var execNoBatch;
+var READ_COMMANDS = /* @__PURE__ */ new Set([
+  "get_status",
+  "get_sing_box_status",
+  "get_core_capabilities",
+  "get_geoip_flags",
+  "get_update_notice",
+  "get_system_info",
+  "get_lan_info",
+  "get_subscription_info",
+  "get_vpn_status",
+  "get_pin_guard_events",
+  "auto_update_status",
+  "check_logs",
+  "show_sing_box_config"
+]);
+var READ_CLASH_COMMANDS = /* @__PURE__ */ new Set([
+  "get_proxies",
+  "get_connections",
+  "get_proxy_latency",
+  "ui_status"
+]);
+function readOnlyCommand(command, args) {
+  if (command !== "/usr/bin/netshift") return command;
+  if (READ_COMMANDS.has(args[0]) || args[0] === "config_snapshot" && args[1] === "list" || args[0] === "panic" && args[1] === "status" || args[0] === "clash_api" && READ_CLASH_COMMANDS.has(args[1])) {
+    return "/usr/bin/netshift-read";
+  }
+  return command;
+}
+async function execWithoutBatching(command, args) {
+  if (!execNoBatch || execNoBatchRpc !== rpc) {
+    execNoBatchRpc = rpc;
+    execNoBatch = rpc.declare({
+      object: "file",
+      method: "exec",
+      params: ["command", "params", "env"],
+      nobatch: true
+    });
+  }
+  const reply = await execNoBatch(command, args);
+  if (reply && typeof reply === "object") {
+    return reply;
+  }
+  return { stdout: "", stderr: `ubus status ${reply}`, code: Number(reply) };
+}
+async function executeShellCommand({
+  command,
+  args,
+  timeout = COMMAND_TIMEOUT,
+  nobatch = false
+}) {
+  const executionCommand = readOnlyCommand(command, args);
+  try {
+    return await withTimeout(
+      nobatch ? execWithoutBatching(executionCommand, args) : fs.exec(executionCommand, args),
+      timeout,
+      [command, ...args].join(" ")
+    );
+  } catch (err) {
+    const error = err;
+    logger.warn("[SHELL]", `[${[command, ...args].join(" ")}]`, error?.message);
+    return { stdout: "", stderr: error?.message, code: 1 };
+  }
+}
+
+// src/helpers/lanDevices.ts
+var EMPTY_LAN_INFO = { subnets: [], staticHosts: [] };
+function groupDeviceAddresses(entries) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const entry of entries) {
+    const key = entry.mac ? `mac:${entry.mac.toUpperCase()}` : `ip:${entry.ip}`;
+    const group = groups.get(key);
+    if (!group) {
+      groups.set(key, {
+        ...entry,
+        addresses: [entry.ip],
+        offline: !!entry.offline
+      });
+      continue;
+    }
+    if (!group.addresses.includes(entry.ip)) {
+      group.addresses.push(entry.ip);
+    }
+    group.name || (group.name = entry.name);
+    group.offline = group.offline && !!entry.offline;
+  }
+  return [...groups.values()].map((group) => {
+    group.addresses = [
+      ...group.addresses.filter((ip) => ipv4ToNumber(ip) !== null),
+      ...group.addresses.filter((ip) => ipv4ToNumber(ip) === null)
+    ];
+    group.ip = group.addresses[0];
+    return group;
+  });
+}
+function ipv4ToNumber(ip) {
+  const parts = ip.split(".");
+  if (parts.length !== 4) {
+    return null;
+  }
+  let value = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part) || Number(part) > 255) {
+      return null;
+    }
+    value = value * 256 + Number(part);
+  }
+  return value;
+}
+function isIpv4InSubnet(ip, subnet) {
+  const [network, prefixText] = subnet.split("/");
+  const prefix = Number(prefixText);
+  const address = ipv4ToNumber(ip);
+  const base = ipv4ToNumber(network);
+  if (address === null || base === null || prefixText === void 0 || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) {
+    return false;
+  }
+  const size = 2 ** (32 - prefix);
+  return Math.floor(address / size) === Math.floor(base / size);
+}
+function isLanIpv4(ip, subnets) {
+  if (!ip) {
+    return false;
+  }
+  if (subnets.length === 0) {
+    return true;
+  }
+  return subnets.some((subnet) => isIpv4InSubnet(ip, subnet));
+}
+function parseLanInfo(stdout) {
+  try {
+    const data = JSON.parse(stdout);
+    const subnets = Array.isArray(data?.subnets) ? data.subnets.filter((item) => typeof item === "string") : [];
+    const staticHosts = Array.isArray(data?.static_hosts) ? data.static_hosts.filter((item) => typeof item?.ip === "string").map(
+      (item) => ({
+        section: String(item.section ?? ""),
+        macs: (Array.isArray(item.macs) ? item.macs : []).map(
+          (mac) => String(mac).toUpperCase()
+        ),
+        ip: item.ip,
+        name: String(item.name ?? "")
+      })
+    ) : [];
+    return { subnets, staticHosts };
+  } catch {
+    return EMPTY_LAN_INFO;
+  }
+}
+function findStaticLease(info, mac) {
+  const wanted = mac.toUpperCase();
+  return info.staticHosts.find((lease) => lease.macs.includes(wanted));
+}
+function deviceMatchesQuery(device, query) {
+  const needle = query.trim().toLowerCase();
+  if (!needle) {
+    return true;
+  }
+  return [device.name, device.ip, device.mac, ...device.addresses ?? []].some(
+    (field) => field.toLowerCase().includes(needle)
+  );
+}
+function isValidMac(value) {
+  return /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(value);
+}
+function buildSourceIpHints(hostHints, lanInfo = EMPTY_LAN_INFO) {
+  const byIp = /* @__PURE__ */ new Map();
+  const record = (ip, name) => {
+    const existing = byIp.get(ip);
+    if (existing === void 0 || !existing && name) {
+      byIp.set(ip, name);
+    }
+  };
+  if (hostHints && typeof hostHints === "object" && !Array.isArray(hostHints)) {
+    for (const [mac, entry] of Object.entries(hostHints)) {
+      if (!entry || typeof entry !== "object") {
+        continue;
+      }
+      const lease = findStaticLease(lanInfo, mac);
+      const name = (typeof entry.name === "string" ? entry.name.trim() : "") || lease?.name || "";
+      if (Array.isArray(entry.ipaddrs)) {
+        for (const rawIp of entry.ipaddrs) {
+          const ip = typeof rawIp === "string" ? rawIp.trim() : "";
+          if (ip && isLanIpv4(ip, lanInfo.subnets)) {
+            record(ip, name);
+          }
+        }
+      }
+      if (Array.isArray(entry.ip6addrs)) {
+        for (const rawIp6 of entry.ip6addrs) {
+          const ip6 = typeof rawIp6 === "string" ? rawIp6.trim() : "";
+          if (ip6 && !ip6.toLowerCase().startsWith("fe80:")) {
+            record(ip6, name);
+          }
+        }
+      }
+    }
+  }
+  for (const lease of lanInfo.staticHosts) {
+    const ip = lease.ip.trim();
+    if (ip) {
+      record(ip, lease.name.trim());
+    }
+  }
+  return [...byIp.entries()].sort(([ipA], [ipB]) => {
+    const numA = ipv4ToNumber(ipA);
+    const numB = ipv4ToNumber(ipB);
+    if (numA !== null && numB !== null) {
+      return numA - numB;
+    }
+    if (numA !== null) {
+      return -1;
+    }
+    if (numB !== null) {
+      return 1;
+    }
+    return ipA.localeCompare(ipB);
+  }).map(([ip, name]) => ({
+    ip,
+    label: name && name !== ip ? `${ip} \u2014 ${name}` : ip
+  }));
+}
+
 // src/netshift/tabs/diagnostic/partials/renderRouteCheck.ts
+var SOURCE_DATALIST_ID = "netshift-route-check-sources";
+var callHostHints;
+async function loadSourceIpHints() {
+  if (typeof rpc === "undefined" || typeof rpc.declare !== "function") {
+    return [];
+  }
+  try {
+    callHostHints ?? (callHostHints = rpc.declare({
+      object: "luci-rpc",
+      method: "getHostHints",
+      expect: { "": {} }
+    }));
+    const [hints, lanInfo] = await Promise.all([
+      callHostHints().catch(() => null),
+      executeShellCommand({
+        command: "/usr/bin/netshift",
+        args: ["get_lan_info"]
+      }).then((reply) => parseLanInfo(reply.stdout || "")).catch(() => EMPTY_LAN_INFO)
+    ]);
+    return buildSourceIpHints(hints, lanInfo);
+  } catch {
+    return [];
+  }
+}
 function renderRouteCheck() {
   const targetInput = E("input", {
     type: "text",
@@ -6641,10 +7660,26 @@ function renderRouteCheck() {
     class: "cbi-input-text pdk_diagnostic-page__route-check__input",
     placeholder: "192.168.1.10"
   });
+  sourceInput.setAttribute("list", SOURCE_DATALIST_ID);
+  const sourceDatalist = E("datalist", { id: SOURCE_DATALIST_ID });
   const output = E("div", {
     class: "pdk_diagnostic-page__route-check__result"
   });
   let loading = false;
+  let hintsRequested = false;
+  function ensureSourceHints() {
+    if (hintsRequested) {
+      return;
+    }
+    hintsRequested = true;
+    void loadSourceIpHints().then((hints) => {
+      sourceDatalist.replaceChildren(
+        ...hints.map(
+          (hint) => E("option", { value: hint.ip, label: hint.label }, hint.label)
+        )
+      );
+    });
+  }
   async function run() {
     const target = targetInput.value.trim();
     if (!target || loading) {
@@ -6676,6 +7711,12 @@ function renderRouteCheck() {
       void run();
     }
   });
+  sourceInput.addEventListener("focus", ensureSourceHints);
+  sourceInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      void run();
+    }
+  });
   const button = renderButton({ text: _("Check"), onClick: () => void run() });
   return E("div", { class: "card pdk_diagnostic-page__route-check" }, [
     E("b", {}, _("Where will a request go")),
@@ -6693,6 +7734,7 @@ function renderRouteCheck() {
       _("From the device (optional)")
     ),
     sourceInput,
+    sourceDatalist,
     button,
     output
   ]);
@@ -8748,6 +9790,469 @@ var ManagerTab = {
   styles: styles5
 };
 
+// src/netshift/tabs/webui/render.ts
+var UI_STATUS_POLL_ATTEMPTS = 3;
+var UI_STATUS_POLL_INTERVAL_MS = 2500;
+function presetLabel(preset) {
+  switch (preset) {
+    case "metacubexd":
+      return "MetaCubeXD";
+    case "miboard":
+      return "MIBoard";
+    case "custom":
+      return _("Custom UI");
+    case "yacd":
+    default:
+      return "YACD-meta";
+  }
+}
+function readWebUIConfig() {
+  let preset = "yacd";
+  let secret = "";
+  try {
+    preset = String(uci.get("netshift", "settings", "yacd_ui") || "yacd");
+    const enableYacd = uci.get("netshift", "settings", "enable_yacd") === "1";
+    const wanAccess = uci.get("netshift", "settings", "enable_yacd_wan_access") === "1";
+    const rawSecret = String(
+      uci.get("netshift", "settings", "yacd_secret_key") || ""
+    );
+    if (enableYacd && wanAccess && rawSecret) {
+      secret = rawSecret;
+    }
+  } catch {
+  }
+  const darkTheme = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)").matches : false;
+  return {
+    preset,
+    embedUrl: buildClashEmbedUrl({ preset, secret, darkTheme })
+  };
+}
+function waitMs(ms) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+function render4() {
+  const { preset, embedUrl } = readWebUIConfig();
+  const canManage = typeof L !== "undefined" && typeof L.hasViewPermission === "function" ? L.hasViewPermission() : true;
+  const root = E("div", { class: "ns-webui-page" });
+  const contentHost = E("div", { class: "ns-webui-content" });
+  let iframe = null;
+  let isFullscreen = false;
+  let isUpgrading = false;
+  let prevBodyOverflow = null;
+  let reloadFrameId = null;
+  let mountGeneration = 0;
+  let cleanupFrameListeners = null;
+  function cancelPendingReload() {
+    if (reloadFrameId !== null) {
+      if (typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(reloadFrameId);
+      } else {
+        clearTimeout(reloadFrameId);
+      }
+      reloadFrameId = null;
+    }
+  }
+  function reloadIframe() {
+    if (!iframe) return;
+    cancelPendingReload();
+    iframe.src = "about:blank";
+    const schedule = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (cb) => window.setTimeout(cb, 0);
+    reloadFrameId = schedule(() => {
+      reloadFrameId = null;
+      if (iframe && root.isConnected) {
+        iframe.src = embedUrl;
+      }
+    });
+  }
+  const reloadBtn = E(
+    "button",
+    {
+      type: "button",
+      class: "btn cbi-button",
+      click: () => reloadIframe()
+    },
+    _("Reload")
+  );
+  const fullscreenBtn = E(
+    "button",
+    {
+      type: "button",
+      class: "btn cbi-button",
+      click: () => setFullscreen(!isFullscreen)
+    },
+    _("Fullscreen")
+  );
+  fullscreenBtn.setAttribute("aria-pressed", "false");
+  function setFullscreen(next) {
+    if (next === isFullscreen) return;
+    isFullscreen = next;
+    root.classList.toggle("ns-webui-fullscreen", next);
+    fullscreenBtn.setAttribute("aria-pressed", next ? "true" : "false");
+    fullscreenBtn.textContent = next ? _("Exit fullscreen") : _("Fullscreen");
+    if (next) {
+      prevBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    } else {
+      document.body.style.overflow = prevBodyOverflow ?? "";
+      prevBodyOverflow = null;
+      fitFrame();
+    }
+  }
+  function fitFrame() {
+    if (!iframe || isFullscreen || !root.isConnected) return;
+    const rect = iframe.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return;
+    const height = Math.max(
+      520,
+      Math.floor(window.innerHeight - rect.top - 20)
+    );
+    iframe.style.height = `${height}px`;
+  }
+  const upgradeBtnContainer = E("span", {});
+  let noticeUpgradeBtnContainer = null;
+  async function triggerUpgrade() {
+    if (isUpgrading) return;
+    isUpgrading = true;
+    renderUpgradeButtons();
+    try {
+      const res = await NetShiftShellMethods.upgradeClashUI();
+      if (res.success && res.data?.success !== false) {
+        ui.addNotification(
+          _("Web UI"),
+          E("p", {}, _("Web UI updated successfully")),
+          "info"
+        );
+        if (iframe) {
+          reloadIframe();
+        } else {
+          void mount();
+        }
+      } else {
+        const msg = !res.success && res.error || res.success && res.data?.error || _("Failed to update Web UI");
+        ui.addNotification(_("Web UI"), E("p", {}, msg), "error");
+      }
+    } finally {
+      isUpgrading = false;
+      renderUpgradeButtons();
+    }
+  }
+  function makeUpgradeButton(extraClasses = []) {
+    return renderButton({
+      text: _("Update UI"),
+      loading: isUpgrading,
+      disabled: isUpgrading,
+      classNames: extraClasses,
+      onClick: () => {
+        void triggerUpgrade();
+      }
+    });
+  }
+  function renderUpgradeButtons() {
+    if (!canManage) return;
+    upgradeBtnContainer.replaceChildren(makeUpgradeButton());
+    if (noticeUpgradeBtnContainer) {
+      noticeUpgradeBtnContainer.replaceChildren(makeUpgradeButton());
+    }
+  }
+  renderUpgradeButtons();
+  const openTabLink = E(
+    "a",
+    {
+      class: "btn cbi-button",
+      href: embedUrl,
+      target: "_blank",
+      rel: "noopener noreferrer"
+    },
+    _("Open in new tab")
+  );
+  const toolbar = E("div", { class: "ns-webui-toolbar" }, [
+    E("div", { class: "ns-webui-toolbar__info" }, [
+      E("span", { class: "ns-webui-badge" }, presetLabel(preset)),
+      E(
+        "span",
+        { class: "ns-webui-endpoint" },
+        `${normalizeClashHost(window.location.hostname).hostForUrl}:9090`
+      )
+    ]),
+    E("div", { class: "ns-webui-toolbar__actions" }, [
+      reloadBtn,
+      fullscreenBtn,
+      upgradeBtnContainer,
+      openTabLink
+    ])
+  ]);
+  function showNoticeCard(message, ...actionNodes) {
+    cleanupFrameListeners?.();
+    cleanupFrameListeners = null;
+    iframe = null;
+    reloadBtn.setAttribute("disabled", "disabled");
+    contentHost.replaceChildren(
+      E("div", { class: "card ns-webui-notice" }, [
+        E("p", {}, message),
+        ...actionNodes.length > 0 ? [
+          E(
+            "div",
+            { style: "display: flex; flex-wrap: wrap; gap: 8px;" },
+            actionNodes
+          )
+        ] : []
+      ])
+    );
+  }
+  function mountIframe() {
+    cleanupFrameListeners?.();
+    noticeUpgradeBtnContainer = null;
+    iframe = E("iframe", {
+      class: "ns-webui-frame",
+      title: "Clash Web UI",
+      loading: "lazy",
+      src: embedUrl
+    });
+    reloadBtn.removeAttribute("disabled");
+    contentHost.replaceChildren(iframe);
+    const onResize = () => {
+      if (!root.isConnected) {
+        cleanupFrameListeners?.();
+        return;
+      }
+      fitFrame();
+    };
+    const onKeyDown = (ev) => {
+      if (!root.isConnected) {
+        cleanupFrameListeners?.();
+        return;
+      }
+      if (ev.key === "Escape" && isFullscreen) {
+        setFullscreen(false);
+      }
+    };
+    window.addEventListener("resize", onResize);
+    document.addEventListener("keydown", onKeyDown);
+    const resizeObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => onResize()) : null;
+    resizeObserver?.observe(root);
+    const intersectionObserver = typeof IntersectionObserver !== "undefined" ? new IntersectionObserver((entries) => {
+      if (entries.some(
+        (e) => e.intersectionRect.width > 0 && e.intersectionRect.height > 0
+      )) {
+        fitFrame();
+      }
+    }) : null;
+    intersectionObserver?.observe(root);
+    cleanupFrameListeners = () => {
+      cancelPendingReload();
+      if (isFullscreen) {
+        document.body.style.overflow = prevBodyOverflow ?? "";
+        prevBodyOverflow = null;
+        isFullscreen = false;
+      }
+      window.removeEventListener("resize", onResize);
+      document.removeEventListener("keydown", onKeyDown);
+      resizeObserver?.disconnect();
+      intersectionObserver?.disconnect();
+    };
+    fitFrame();
+  }
+  function isStaleMount(gen) {
+    return gen !== mountGeneration || !root.isConnected;
+  }
+  async function mount() {
+    const gen = ++mountGeneration;
+    noticeUpgradeBtnContainer = null;
+    if (isClashEmbedMixedContent()) {
+      showNoticeCard(
+        _(
+          "LuCI is open over HTTPS, so your browser blocks embedding the HTTP Web UI (:9090). Open it in a new tab instead."
+        ),
+        E(
+          "a",
+          {
+            class: "btn cbi-button cbi-button-action",
+            href: embedUrl,
+            target: "_blank",
+            rel: "noopener noreferrer"
+          },
+          _("Open in new tab")
+        )
+      );
+      return;
+    }
+    contentHost.replaceChildren(
+      E("div", { class: "card ns-muted" }, _("Checking service status..."))
+    );
+    const status = await NetShiftShellMethods.getSingBoxStatus();
+    if (isStaleMount(gen)) return;
+    if (!status.success || status.data.running !== 1) {
+      showNoticeCard(
+        _("sing-box is not running. Start the service to open the Web UI."),
+        E(
+          "button",
+          {
+            type: "button",
+            class: "btn cbi-button cbi-button-action",
+            click: () => {
+              void mount();
+            }
+          },
+          _("Retry")
+        )
+      );
+      return;
+    }
+    let uiStatus = await NetShiftShellMethods.getClashUIStatus();
+    if (isStaleMount(gen)) return;
+    if (uiStatus.success && !uiStatus.data.ready) {
+      contentHost.replaceChildren(
+        E("div", { class: "card ns-muted" }, _("Downloading Web UI files..."))
+      );
+      for (let attempt = 0; attempt < UI_STATUS_POLL_ATTEMPTS; attempt++) {
+        await waitMs(UI_STATUS_POLL_INTERVAL_MS);
+        if (isStaleMount(gen)) return;
+        uiStatus = await NetShiftShellMethods.getClashUIStatus();
+        if (isStaleMount(gen)) return;
+        if (!uiStatus.success || uiStatus.data.ready) {
+          break;
+        }
+      }
+      if (uiStatus.success && !uiStatus.data.ready) {
+        const retryBtn = E(
+          "button",
+          {
+            type: "button",
+            class: "btn cbi-button cbi-button-action",
+            click: () => {
+              void mount();
+            }
+          },
+          _("Retry")
+        );
+        const actions = [retryBtn];
+        if (canManage) {
+          noticeUpgradeBtnContainer = E("span", {});
+          noticeUpgradeBtnContainer.replaceChildren(makeUpgradeButton());
+          actions.push(noticeUpgradeBtnContainer);
+        }
+        showNoticeCard(
+          _(
+            "Web UI files have not been downloaded yet. Check internet/proxy settings or Diagnostics logs, then retry or update the UI."
+          ),
+          ...actions
+        );
+        return;
+      }
+    }
+    mountIframe();
+  }
+  root.append(toolbar, contentHost);
+  onFirstVisible(root, () => {
+    void mount();
+  });
+  return root;
+}
+
+// src/netshift/tabs/webui/styles.ts
+var styles6 = `
+#cbi-netshift-webui > h3 {
+    display: none;
+}
+
+.ns-webui-page {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: var(--ns-gap);
+}
+
+.ns-webui-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ns-gap);
+}
+
+.ns-webui-toolbar__info {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.ns-webui-toolbar__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.ns-webui-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border: 1px solid var(--ns-card-border);
+    border-radius: var(--ns-card-radius);
+    font-weight: 600;
+    color: var(--text-color-high, inherit);
+}
+
+.ns-webui-endpoint {
+    font-family: monospace;
+    font-size: 0.9em;
+    opacity: 0.75;
+}
+
+.ns-webui-notice {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+}
+
+.ns-webui-notice p {
+    margin: 0;
+}
+
+.ns-webui-frame {
+    width: 100%;
+    min-height: 520px;
+    border: var(--ns-card-border-width) solid var(--ns-card-border);
+    border-radius: var(--ns-card-radius);
+    background: transparent;
+    display: block;
+    box-sizing: border-box;
+}
+
+.ns-webui-content {
+    width: 100%;
+}
+
+.ns-webui-page.ns-webui-fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    background: var(--background-color-high, #fff);
+    padding: var(--ns-gap);
+    box-sizing: border-box;
+}
+
+.ns-webui-page.ns-webui-fullscreen .ns-webui-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.ns-webui-page.ns-webui-fullscreen .ns-webui-frame {
+    flex: 1 1 auto;
+    height: 100% !important;
+    min-height: 0;
+}
+`;
+
+// src/netshift/tabs/webui/index.ts
+var WebUITab = {
+  render: render4,
+  styles: styles6
+};
+
 // src/styles.ts
 var GlobalStyles = `
 /*
@@ -8785,6 +10290,7 @@ var GlobalStyles = `
 ${DashboardTab.styles}
 ${DiagnosticTab.styles}
 ${ManagerTab.styles}
+${WebUITab.styles}
 ${PartialStyles}
 
 
@@ -8810,7 +10316,7 @@ ${PartialStyles}
  * diagnostics) fill the whole width of the page: some themes narrow the field of a
  * form row, and these tabs are not forms.
  */
-:is(#cbi-netshift-dashboard, #cbi-netshift-devices, #cbi-netshift-connections, #cbi-netshift-manager, #cbi-netshift-diagnostic) :is(.cbi-section-node, .cbi-value, .cbi-value-field) {
+:is(#cbi-netshift-dashboard, #cbi-netshift-webui, #cbi-netshift-devices, #cbi-netshift-connections, #cbi-netshift-manager, #cbi-netshift-diagnostic) :is(.cbi-section-node, .cbi-value, .cbi-value-field) {
     display: block;
     width: 100%;
     max-width: none;
@@ -8821,7 +10327,7 @@ ${PartialStyles}
     box-sizing: border-box;
 }
 
-:is(#cbi-netshift-dashboard, #cbi-netshift-devices, #cbi-netshift-connections, #cbi-netshift-manager, #cbi-netshift-diagnostic) .cbi-value-title {
+:is(#cbi-netshift-dashboard, #cbi-netshift-webui, #cbi-netshift-devices, #cbi-netshift-connections, #cbi-netshift-manager, #cbi-netshift-diagnostic) .cbi-value-title {
     display: none;
 }
 
@@ -8854,6 +10360,7 @@ ${PartialStyles}
     background-position: calc(100% - 1.1em) 55%, calc(100% - 0.8em) 55%;
     background-size: 0.3em 0.3em, 0.3em 0.3em;
     background-repeat: no-repeat;
+}
 
 /* Hide extra H3 for settings tab */
 #cbi-netshift-settings > h3 {
@@ -8885,6 +10392,75 @@ ${PartialStyles}
 
 #cbi-netshift-section ul.cbi-tabmenu {
     margin-bottom: var(--ns-gap);
+}
+
+/* Section summary chips and domain conflict warnings */
+.ns-section-overview {
+    display: grid;
+    grid-row-gap: 8px;
+    margin-bottom: 10px;
+}
+
+.ns-section-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.ns-section-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 0.85em;
+    line-height: 1.4;
+    border: 1px solid var(--ns-card-border, gray);
+    color: var(--text-color-high, inherit);
+}
+
+.ns-section-chip--info {
+    border-color: var(--ns-info, #2196f3);
+    color: var(--ns-info, #2196f3);
+}
+
+.ns-section-chip--warning {
+    border-color: var(--ns-warning, #f0ad4e);
+    color: var(--ns-warning, #f0ad4e);
+    font-weight: 600;
+}
+
+.ns-section-chip--accent {
+    border-color: var(--ns-success, #28a745);
+    color: var(--ns-success, #28a745);
+    font-weight: 600;
+}
+
+.ns-section-conflicts {
+    padding: 8px 10px;
+    border: var(--ns-card-border-width, 2px) solid var(--ns-warning, #f0ad4e);
+    border-radius: var(--ns-card-radius, 4px);
+    font-size: 0.9em;
+    margin-bottom: 10px;
+}
+
+.ns-section-overview .ns-section-conflicts {
+    margin-bottom: 0;
+}
+
+.ns-section-conflicts__title {
+    font-weight: 700;
+    color: var(--ns-warning, #f0ad4e);
+    margin-bottom: 4px;
+}
+
+.ns-section-conflicts__list {
+    margin: 0;
+    padding-left: 18px;
+}
+
+.ns-section-conflicts__list li {
+    overflow-wrap: anywhere;
 }
 
 /*
@@ -9016,83 +10592,6 @@ function injectGlobalStyles() {
   );
 }
 
-// src/helpers/withTimeout.ts
-async function withTimeout(promise, timeoutMs, operationName, timeoutMessage = _("Operation timed out")) {
-  let timeoutId;
-  const start = performance.now();
-  const timeoutPromise = new Promise((_2, reject) => {
-    timeoutId = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
-  });
-  try {
-    return await Promise.race([promise, timeoutPromise]);
-  } finally {
-    clearTimeout(timeoutId);
-    const elapsed = performance.now() - start;
-    logger.info("[SHELL]", `[${operationName}] took ${elapsed.toFixed(2)} ms`);
-  }
-}
-
-// src/helpers/executeShellCommand.ts
-var execNoBatch;
-var READ_COMMANDS = /* @__PURE__ */ new Set([
-  "get_status",
-  "get_sing_box_status",
-  "get_core_capabilities",
-  "get_geoip_flags",
-  "get_update_notice",
-  "get_system_info",
-  "get_lan_info",
-  "get_subscription_info",
-  "get_pin_guard_events",
-  "auto_update_status",
-  "check_logs",
-  "show_sing_box_config"
-]);
-var READ_CLASH_COMMANDS = /* @__PURE__ */ new Set([
-  "get_proxies",
-  "get_connections",
-  "get_proxy_latency"
-]);
-function readOnlyCommand(command, args) {
-  if (command !== "/usr/bin/netshift") return command;
-  if (READ_COMMANDS.has(args[0]) || args[0] === "config_snapshot" && args[1] === "list" || args[0] === "panic" && args[1] === "status" || args[0] === "clash_api" && READ_CLASH_COMMANDS.has(args[1])) {
-    return "/usr/bin/netshift-read";
-  }
-  return command;
-}
-async function execWithoutBatching(command, args) {
-  execNoBatch ?? (execNoBatch = rpc.declare({
-    object: "file",
-    method: "exec",
-    params: ["command", "params", "env"],
-    nobatch: true
-  }));
-  const reply = await execNoBatch(command, args);
-  if (reply && typeof reply === "object") {
-    return reply;
-  }
-  return { stdout: "", stderr: `ubus status ${reply}`, code: Number(reply) };
-}
-async function executeShellCommand({
-  command,
-  args,
-  timeout = COMMAND_TIMEOUT,
-  nobatch = false
-}) {
-  const executionCommand = readOnlyCommand(command, args);
-  try {
-    return await withTimeout(
-      nobatch ? execWithoutBatching(executionCommand, args) : fs.exec(executionCommand, args),
-      timeout,
-      [command, ...args].join(" ")
-    );
-  } catch (err) {
-    const error = err;
-    logger.warn("[SHELL]", `[${[command, ...args].join(" ")}]`, error?.message);
-    return { stdout: "", stderr: error?.message, code: 1 };
-  }
-}
-
 // src/helpers/maskIP.ts
 function maskIP(ip = "") {
   const ipv4Regex = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
@@ -9212,13 +10711,58 @@ async function onMount(id) {
 }
 
 // src/helpers/getClashApiUrl.ts
+function normalizeClashHost(hostname) {
+  const rawHost = hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+  const hostForUrl = rawHost.includes(":") ? `[${rawHost}]` : rawHost;
+  return { rawHost, hostForUrl };
+}
 function getClashWsUrl() {
-  const { hostname } = window.location;
-  return `ws://${hostname}:9090`;
+  const { hostForUrl } = normalizeClashHost(window.location.hostname);
+  return `ws://${hostForUrl}:9090`;
 }
 function getClashUIUrl() {
-  const { hostname } = window.location;
-  return `http://${hostname}:9090/ui`;
+  const { hostForUrl } = normalizeClashHost(window.location.hostname);
+  return `http://${hostForUrl}:9090/ui`;
+}
+function isClashEmbedMixedContent(protocol = window.location.protocol) {
+  return protocol === "https:";
+}
+function buildClashEmbedUrl(opts = {}) {
+  const hostname = opts.hostname ?? window.location.hostname;
+  const port = opts.port ?? 9090;
+  const preset = opts.preset ?? "yacd";
+  const secret = opts.secret ?? "";
+  const darkTheme = opts.darkTheme ?? false;
+  const { rawHost, hostForUrl } = normalizeClashHost(hostname);
+  const base = `http://${hostForUrl}:${port}/ui/`;
+  const params = new URLSearchParams({
+    hostname: rawHost,
+    port: String(port)
+  });
+  switch (preset) {
+    case "metacubexd":
+      params.set("http", "1");
+      if (secret) params.set("secret", secret);
+      return `${base}#/setup?${params.toString()}`;
+    case "yacd":
+      params.set("theme", darkTheme ? "dark" : "light");
+      params.set("title", "NetShift");
+      if (secret) params.set("secret", secret);
+      return `${base}?${params.toString()}`;
+    case "miboard":
+      params.set("http", "1");
+      params.set("label", "NetShift");
+      params.set("disableUpgradeCore", "1");
+      params.set("hideMode", "1");
+      params.set("disableTunMode", "1");
+      if (secret) params.set("secret", secret);
+      return `${base}?${params.toString()}`;
+    case "custom":
+    default:
+      params.set("http", "1");
+      if (secret) params.set("secret", secret);
+      return `${base}?${params.toString()}#/setup?${params.toString()}`;
+  }
 }
 
 // src/helpers/splitProxyString.ts
@@ -9516,106 +11060,6 @@ function connectionAge(start, now) {
     return { value: Math.floor(seconds / 3600), unit: "h" };
   }
   return { value: Math.floor(seconds / 86400), unit: "d" };
-}
-
-// src/helpers/lanDevices.ts
-var EMPTY_LAN_INFO = { subnets: [], staticHosts: [] };
-function groupDeviceAddresses(entries) {
-  const groups = /* @__PURE__ */ new Map();
-  for (const entry of entries) {
-    const key = entry.mac ? `mac:${entry.mac.toUpperCase()}` : `ip:${entry.ip}`;
-    const group = groups.get(key);
-    if (!group) {
-      groups.set(key, {
-        ...entry,
-        addresses: [entry.ip],
-        offline: !!entry.offline
-      });
-      continue;
-    }
-    if (!group.addresses.includes(entry.ip)) {
-      group.addresses.push(entry.ip);
-    }
-    group.name || (group.name = entry.name);
-    group.offline = group.offline && !!entry.offline;
-  }
-  return [...groups.values()].map((group) => {
-    group.addresses = [
-      ...group.addresses.filter((ip) => ipv4ToNumber(ip) !== null),
-      ...group.addresses.filter((ip) => ipv4ToNumber(ip) === null)
-    ];
-    group.ip = group.addresses[0];
-    return group;
-  });
-}
-function ipv4ToNumber(ip) {
-  const parts = ip.split(".");
-  if (parts.length !== 4) {
-    return null;
-  }
-  let value = 0;
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part) || Number(part) > 255) {
-      return null;
-    }
-    value = value * 256 + Number(part);
-  }
-  return value;
-}
-function isIpv4InSubnet(ip, subnet) {
-  const [network, prefixText] = subnet.split("/");
-  const prefix = Number(prefixText);
-  const address = ipv4ToNumber(ip);
-  const base = ipv4ToNumber(network);
-  if (address === null || base === null || prefixText === void 0 || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) {
-    return false;
-  }
-  const size = 2 ** (32 - prefix);
-  return Math.floor(address / size) === Math.floor(base / size);
-}
-function isLanIpv4(ip, subnets) {
-  if (!ip) {
-    return false;
-  }
-  if (subnets.length === 0) {
-    return true;
-  }
-  return subnets.some((subnet) => isIpv4InSubnet(ip, subnet));
-}
-function parseLanInfo(stdout) {
-  try {
-    const data = JSON.parse(stdout);
-    const subnets = Array.isArray(data?.subnets) ? data.subnets.filter((item) => typeof item === "string") : [];
-    const staticHosts = Array.isArray(data?.static_hosts) ? data.static_hosts.filter((item) => typeof item?.ip === "string").map(
-      (item) => ({
-        section: String(item.section ?? ""),
-        macs: (Array.isArray(item.macs) ? item.macs : []).map(
-          (mac) => String(mac).toUpperCase()
-        ),
-        ip: item.ip,
-        name: String(item.name ?? "")
-      })
-    ) : [];
-    return { subnets, staticHosts };
-  } catch {
-    return EMPTY_LAN_INFO;
-  }
-}
-function findStaticLease(info, mac) {
-  const wanted = mac.toUpperCase();
-  return info.staticHosts.find((lease) => lease.macs.includes(wanted));
-}
-function deviceMatchesQuery(device, query) {
-  const needle = query.trim().toLowerCase();
-  if (!needle) {
-    return true;
-  }
-  return [device.name, device.ip, device.mac, ...device.addresses ?? []].some(
-    (field) => field.toLowerCase().includes(needle)
-  );
-}
-function isValidMac(value) {
-  return /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(value);
 }
 
 // src/helpers/autoUpdateStatus.ts
@@ -10243,131 +11687,418 @@ function decodeIncyLinks(values) {
   return { values: out, decoded, undecoded };
 }
 
-// src/helpers/serverCheck.ts
-function formatServerCheckError(errorCode) {
-  switch (errorCode) {
-    case "unknown_section":
-      return _("Unknown section");
-    case "not_proxy_section":
-    case "connection_type":
-      return _("Not a proxy section");
-    case "panic_mode":
-      return _("NetShift is in panic mode");
-    case "service_stopped":
-      return _("The service is not running");
-    case "no_config":
-      return _("No generated sing-box configuration");
-    case "no_server_outbound":
-      return _("No server outbound found for this section");
-    case "no_result":
-      return _("The check returned no result");
-    case "trial_error":
-      return _("The live cure trial failed to run");
+// src/helpers/sectionSummary.ts
+function fmt5(template, ...args) {
+  let index = 0;
+  return template.replace(/%s/g, () => String(args[index++] ?? ""));
+}
+function asString(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+function asStringList(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => asString(item)).filter(Boolean);
+  }
+  const single = asString(value);
+  return single ? [single] : [];
+}
+function countUserList(listType, dynamicValue, textValue) {
+  if (listType === "dynamic") {
+    return asStringList(dynamicValue).length;
+  }
+  if (listType === "text") {
+    const text2 = typeof textValue === "string" ? textValue : "";
+    return parseValueList(text2).length;
+  }
+  return 0;
+}
+function proxyTypeLabel(proxyConfigType) {
+  switch (proxyConfigType) {
+    case "subscription":
+      return _("Proxy \xB7 Subscription");
+    case "urltest":
+    case "urltest_text":
+      return _("Proxy \xB7 URLTest");
+    case "selector":
+    case "selector_text":
+      return _("Proxy \xB7 Selector");
+    case "outbound":
+      return _("Proxy \xB7 Outbound");
+    case "url":
     default:
-      return _("The test could not be run");
+      return _("Proxy \xB7 URL");
   }
 }
-function formatServerCheckVerdict(entry) {
-  switch (entry.verdict) {
-    case "works":
-      return _("works (%s ms)").format(entry.delay_ms ?? 0);
-    case "dpi_block":
-      return _(
-        "blocked by the provider: TCP connects, the traffic does not get through"
-      );
-    case "no_answer":
-      return _("no answer: the server does not accept TCP connections");
-    case "timeout":
-      return _("the check did not finish in time");
-    default:
-      return entry.verdict ?? "";
+function buildSectionSummaryChips(section) {
+  if (!section || typeof section !== "object") {
+    return [];
   }
+  const chips = [];
+  const connectionType = asString(section.connection_type) || "proxy";
+  if (asString(section.disabled) === "1") {
+    chips.push({ label: _("Disabled"), tone: "warning" });
+  }
+  if (connectionType === "proxy") {
+    chips.push({
+      label: proxyTypeLabel(asString(section.proxy_config_type)),
+      tone: "accent"
+    });
+    const detour = asString(section.outbound_detour_section);
+    if (detour) {
+      chips.push({ label: fmt5(_("via %s"), detour), tone: "info" });
+    }
+    if (asString(section.failover_direct) === "1") {
+      chips.push({ label: _("Failover direct"), tone: "info" });
+    }
+    if (asString(section.priority_mode) === "1") {
+      chips.push({ label: _("Priority"), tone: "info" });
+    }
+  } else if (connectionType === "vpn") {
+    const iface = asString(section.interface);
+    chips.push({
+      label: iface ? `VPN (${iface})` : "VPN",
+      tone: "accent"
+    });
+  } else if (connectionType === "block") {
+    chips.push({ label: _("Block"), tone: "warning" });
+  } else if (connectionType === "exclusion") {
+    chips.push({ label: _("Exclusion"), tone: "neutral" });
+    if (asString(section.bypass_singbox) === "1") {
+      chips.push({ label: _("Bypass sing-box"), tone: "info" });
+    }
+  } else if (connectionType === "dns") {
+    chips.push({ label: _("DNS"), tone: "info" });
+    const dnsServer = asString(section.dns_server);
+    const poolCount = asStringList(section.dns_pool_server).length;
+    if (dnsServer) {
+      chips.push({
+        label: poolCount > 0 ? `DNS: ${dnsServer} (+${poolCount})` : `DNS: ${dnsServer}`,
+        tone: "neutral"
+      });
+    }
+    const dnsDetour = asString(section.dns_detour_section);
+    if (dnsDetour) {
+      chips.push({ label: fmt5(_("via %s"), dnsDetour), tone: "info" });
+    }
+  }
+  if ((connectionType === "proxy" || connectionType === "vpn") && asString(section.global_proxy) === "1") {
+    chips.push({ label: _("Global proxy"), tone: "accent" });
+  }
+  if ((connectionType === "proxy" || connectionType === "vpn") && asString(section.mixed_proxy_enabled) === "1") {
+    const port = asString(section.mixed_proxy_port) || "2080";
+    chips.push({
+      label: fmt5(_("Mixed proxy :%s"), port),
+      tone: "info"
+    });
+  }
+  if (connectionType === "proxy" || connectionType === "vpn" || connectionType === "exclusion") {
+    const ownDns = asStringList(section.own_dns_server);
+    if (ownDns.length > 0) {
+      chips.push({
+        label: fmt5(_("Custom DNS (%s)"), ownDns.length),
+        tone: "info"
+      });
+    } else if (connectionType === "vpn" && asString(section.domain_resolver_enabled) === "1" && asString(section.domain_resolver_dns_server)) {
+      chips.push({
+        label: fmt5(
+          _("Custom DNS: %s"),
+          asString(section.domain_resolver_dns_server)
+        ),
+        tone: "info"
+      });
+    }
+  }
+  const communityCount = asStringList(section.community_lists).length;
+  if (communityCount > 0) {
+    chips.push({
+      label: fmt5(_("Community lists: %s"), communityCount),
+      tone: "neutral"
+    });
+  }
+  const domainCount = countUserList(
+    asString(section.user_domain_list_type),
+    section.user_domains,
+    section.user_domains_text
+  );
+  if (domainCount > 0) {
+    chips.push({
+      label: fmt5(_("Domains: %s"), domainCount),
+      tone: "neutral"
+    });
+  }
+  const externalDomainLists = asStringList(section.local_domain_lists).length + asStringList(section.remote_domain_lists).length;
+  if (externalDomainLists > 0) {
+    chips.push({
+      label: fmt5(_("Domain lists: %s"), externalDomainLists),
+      tone: "neutral"
+    });
+  }
+  const subnetCount = countUserList(
+    asString(section.user_subnet_list_type),
+    section.user_subnets,
+    section.user_subnets_text
+  );
+  if (subnetCount > 0) {
+    chips.push({
+      label: fmt5(_("Subnets: %s"), subnetCount),
+      tone: "neutral"
+    });
+  }
+  const externalSubnetLists = asStringList(section.local_subnet_lists).length + asStringList(section.remote_subnet_lists).length;
+  if (externalSubnetLists > 0) {
+    chips.push({
+      label: fmt5(_("Subnet lists: %s"), externalSubnetLists),
+      tone: "neutral"
+    });
+  }
+  return chips;
 }
-function formatServerCheckSuggestion(suggestionCode) {
-  switch (suggestionCode) {
-    case "trial_helped_record_fragment":
-      return _(
-        'Live trial confirmed: enable "Cure: rewrite the TLS greeting into small records".'
-      );
-    case "trial_helped_fragment":
-      return _(
-        'Live trial confirmed: enable "Cure: split the TLS greeting into TCP segments".'
-      );
-    case "trial_failed":
-      return _(
-        "Neither ClientHello split nor record fragmentation helped in the live trial."
-      );
-    case "trial_failed_try_spoof":
-      return _(
-        'ClientHello split and record fragmentation did not help in the live trial; try "Cure: mask with a whitelisted SNI" (sing-box 1.14+).'
-      );
-    case "trial_error":
-      return _(
-        "The live cure trial could not run; try enabling ClientHello cures manually."
-      );
-    case "both_cures_on_try_spoof":
-      return _(
-        'Both ClientHello split and record fragmentation are already enabled; try "Cure: mask with a whitelisted SNI" (sing-box 1.14+).'
-      );
-    case "no_tls_check_server":
-      return _(
-        "This outbound does not use TLS (or uses QUIC), so ClientHello cures do not apply."
-      );
-    case "try_record_fragment":
-      return _(
-        'Try enabling "Cure: rewrite the TLS greeting into small records".'
-      );
-    case "try_fragment":
-      return _(
-        'Try enabling "Cure: split the TLS greeting into TCP segments".'
-      );
-    case "try_cures":
-      return _(
-        'Try enabling ClientHello cures ("Cure: split the TLS greeting" or "Cure: rewrite the TLS greeting into small records").'
-      );
-    case "tcp_unreachable":
-      return _(
-        "The server did not accept a TCP connection; check the server address, port, and firewall."
-      );
-    case "timeout":
-      return _("The section check exceeded its time budget.");
-    case "none":
-    default:
-      return "";
-  }
+
+// src/helpers/domainConflicts.ts
+var TRACKED_SECTION_TYPES = /* @__PURE__ */ new Set([
+  "proxy",
+  "vpn",
+  "exclusion",
+  "block",
+  "dns"
+]);
+var FAKEIP_SHADOWING_TYPES = /* @__PURE__ */ new Set(["proxy", "vpn", "exclusion"]);
+function fmt6(template, ...args) {
+  let index = 0;
+  return template.replace(/%s/g, () => String(args[index++] ?? ""));
 }
-function formatCureTrialPrefix(trial) {
-  if (!trial) {
-    return "";
-  }
-  if (trial.tried) {
-    return trial.helped ? "\u2705 " : "\u26A0\uFE0F ";
-  }
-  if (trial.error_code === "trial_error") {
-    return "\u26A0\uFE0F ";
-  }
-  return "";
+function asString2(value) {
+  return typeof value === "string" ? value.trim() : "";
 }
-function formatServerCheckMessage(messageCode) {
-  switch (messageCode) {
-    case "idle":
-      return _("No server check has run yet");
-    case "checking":
-      return _("Server check started");
-    case "already_running":
-      return _("A server check is already running");
-    case "no_sections":
-      return _("No proxy sections to check");
-    case "done":
-      return _("Server check finished");
-    case "worker_gone":
-      return _("The check did not finish (its worker is gone)");
-    default:
-      return "";
-  }
+function stripLeadingDots(value) {
+  return value.replace(/^\.+/, "");
 }
-function canWriteNetshift() {
-  return typeof L !== "undefined" && typeof L.hasViewPermission === "function" ? L.hasViewPermission() : true;
+function parseDomainEntry(raw) {
+  const cleaned = raw.split("//")[0].trim().toLowerCase();
+  if (!cleaned) {
+    return null;
+  }
+  if (cleaned.startsWith("full:")) {
+    const domain2 = stripLeadingDots(cleaned.slice(5).trim());
+    return domain2 ? { domain: domain2, exact: true, display: `full:${domain2}` } : null;
+  }
+  if (cleaned.startsWith("keyword:") || cleaned.startsWith("regex:") || cleaned.startsWith("regexp:") || cleaned.startsWith("domain:")) {
+    return null;
+  }
+  const domain = stripLeadingDots(cleaned);
+  return domain ? { domain, exact: false, display: domain } : null;
+}
+function extractSectionDomains(section) {
+  if (!section || typeof section !== "object") {
+    return [];
+  }
+  if (asString2(section.disabled) === "1") {
+    return [];
+  }
+  const type = asString2(section.connection_type);
+  if (!TRACKED_SECTION_TYPES.has(type)) {
+    return [];
+  }
+  const listType = asString2(section.user_domain_list_type);
+  let tokens;
+  if (listType === "text") {
+    const text2 = typeof section.user_domains_text === "string" ? section.user_domains_text : "";
+    tokens = parseValueList(text2);
+  } else if (listType === "dynamic") {
+    const raw = section.user_domains;
+    const items = Array.isArray(raw) ? raw : raw ? [raw] : [];
+    tokens = items.map((item) => typeof item === "string" ? item : "").filter(Boolean);
+  } else {
+    return [];
+  }
+  const entries = [];
+  for (const token of tokens) {
+    const parsed = parseDomainEntry(token);
+    if (parsed) {
+      entries.push(parsed);
+    }
+  }
+  return entries;
+}
+function isSubdomainOf(child, parent) {
+  return child.length > parent.length + 1 && child.endsWith(`.${parent}`);
+}
+function entryCovers(broad, narrow) {
+  if (broad.domain === narrow.domain) {
+    return true;
+  }
+  return !broad.exact && isSubdomainOf(narrow.domain, broad.domain);
+}
+function findSectionDomainConflicts(sections, targetSectionId) {
+  if (!Array.isArray(sections) || !targetSectionId) {
+    return [];
+  }
+  const activeSets = [];
+  for (const section of sections) {
+    if (!section || typeof section !== "object") {
+      continue;
+    }
+    const name = asString2(section[".name"]);
+    const type = asString2(section.connection_type);
+    if (!name || asString2(section.disabled) === "1" || !TRACKED_SECTION_TYPES.has(type)) {
+      continue;
+    }
+    const entries = extractSectionDomains(section);
+    if (entries.length > 0) {
+      activeSets.push({ name, type, entries });
+    }
+  }
+  const target = activeSets.find((item) => item.name === targetSectionId);
+  if (!target) {
+    return [];
+  }
+  const conflicts = [];
+  const seen = /* @__PURE__ */ new Set();
+  const pushUnique = (conflict) => {
+    const key = [
+      conflict.kind,
+      conflict.domain,
+      conflict.otherSection ?? "",
+      conflict.otherDomain ?? "",
+      conflict.coveredBy ?? ""
+    ].join("|");
+    if (!seen.has(key)) {
+      seen.add(key);
+      conflicts.push(conflict);
+    }
+  };
+  const exactKeys = /* @__PURE__ */ new Set();
+  for (const entry of target.entries) {
+    const exactKey = `${entry.exact ? "=" : ""}${entry.domain}`;
+    if (exactKeys.has(exactKey)) {
+      pushUnique({ kind: "within_duplicate", domain: entry.display });
+    } else {
+      exactKeys.add(exactKey);
+    }
+  }
+  for (let i = 0; i < target.entries.length; i += 1) {
+    const child = target.entries[i];
+    for (let j = 0; j < target.entries.length; j += 1) {
+      if (i === j) {
+        continue;
+      }
+      const parent = target.entries[j];
+      if (parent.exact) {
+        continue;
+      }
+      const redundantExact = child.exact && child.domain === parent.domain;
+      const redundantSub = isSubdomainOf(child.domain, parent.domain);
+      if (redundantExact || redundantSub) {
+        pushUnique({
+          kind: "within_redundant",
+          domain: child.display,
+          coveredBy: parent.display
+        });
+        break;
+      }
+    }
+  }
+  for (const other of activeSets) {
+    if (other.name === target.name) {
+      continue;
+    }
+    if (target.type === "dns" && FAKEIP_SHADOWING_TYPES.has(other.type)) {
+      for (const dnsEntry of target.entries) {
+        const shadower = other.entries.find(
+          (otherEntry) => entryCovers(otherEntry, dnsEntry)
+        );
+        if (shadower) {
+          pushUnique({
+            kind: "dns_domain_shadowed",
+            domain: dnsEntry.display,
+            otherSection: other.name,
+            otherDomain: shadower.display
+          });
+        }
+      }
+      continue;
+    }
+    if (FAKEIP_SHADOWING_TYPES.has(target.type) && other.type === "dns") {
+      for (const dnsEntry of other.entries) {
+        const shadower = target.entries.find(
+          (myEntry) => entryCovers(myEntry, dnsEntry)
+        );
+        if (shadower) {
+          pushUnique({
+            kind: "shadows_dns",
+            domain: dnsEntry.display,
+            otherSection: other.name,
+            otherDomain: shadower.display
+          });
+        }
+      }
+      continue;
+    }
+    for (const entry of target.entries) {
+      for (const otherEntry of other.entries) {
+        if (entry.domain === otherEntry.domain) {
+          pushUnique({
+            kind: "cross_duplicate",
+            domain: entry.display,
+            otherSection: other.name,
+            otherDomain: otherEntry.display
+          });
+        } else if (!otherEntry.exact && isSubdomainOf(entry.domain, otherEntry.domain)) {
+          pushUnique({
+            kind: "cross_shadowed",
+            domain: entry.display,
+            otherSection: other.name,
+            otherDomain: otherEntry.display
+          });
+        }
+      }
+    }
+  }
+  return conflicts;
+}
+function formatDomainConflict(conflict) {
+  switch (conflict.kind) {
+    case "dns_domain_shadowed":
+      return fmt6(
+        _(
+          "'%s' is shadowed by section '%s' (FakeIP takes it first, so this DNS section never resolves it)"
+        ),
+        conflict.domain,
+        conflict.otherSection ?? ""
+      );
+    case "shadows_dns":
+      return fmt6(
+        _(
+          "'%s' shadows DNS section '%s' (FakeIP takes it first, so the DNS section never resolves it)"
+        ),
+        conflict.domain,
+        conflict.otherSection ?? ""
+      );
+    case "cross_duplicate":
+      return fmt6(
+        _("'%s' is also listed in section '%s'"),
+        conflict.domain,
+        conflict.otherSection ?? ""
+      );
+    case "cross_shadowed":
+      return fmt6(
+        _("'%s' is covered by '%s' in section '%s'"),
+        conflict.domain,
+        conflict.otherDomain ?? "",
+        conflict.otherSection ?? ""
+      );
+    case "within_duplicate":
+      return fmt6(
+        _("'%s' is listed more than once in this section"),
+        conflict.domain
+      );
+    case "within_redundant":
+      return fmt6(
+        _("'%s' is redundant because '%s' already covers it"),
+        conflict.domain,
+        conflict.coveredBy ?? ""
+      );
+  }
 }
 
 // src/main.ts
@@ -10419,6 +12150,11 @@ return baseclass.extend({
   TabServiceInstance,
   UNKNOWN_CORE_CAPABILITIES,
   UPDATE_INTERVAL_OPTIONS,
+  VPN_HANDSHAKE_STALE_SECONDS,
+  WebUITab,
+  buildClashEmbedUrl,
+  buildSectionSummaryChips,
+  buildSourceIpHints,
   bulkValidate,
   canWriteNetshift,
   connectionAge,
@@ -10429,7 +12165,9 @@ return baseclass.extend({
   decodeIncyLink,
   decodeIncyLinks,
   describeAutoUpdateState,
+  describeSectionSelection,
   describeSubscriptionInfo,
+  describeVpnStatus,
   deviceMatchesQuery,
   dnsRouteSection,
   dnsRouteVia,
@@ -10438,14 +12176,21 @@ return baseclass.extend({
   dnsServersFromOptions,
   dnsServersToOptions,
   executeShellCommand,
+  extractSectionDomains,
   filterConnections,
+  findSectionDomainConflicts,
   findStaticLease,
   formatCureTrialPrefix,
+  formatDomainConflict,
+  formatHandshakeAge,
+  formatRelativeAge,
+  formatSelectionReason,
   formatServerCheckError,
   formatServerCheckMessage,
   formatServerCheckSuggestion,
   formatServerCheckVerdict,
   formatSnapshotTime,
+  formatSubscriptionSchedule,
   generateClientIdentity,
   getClashUIUrl,
   getClashWsUrl,
@@ -10458,12 +12203,14 @@ return baseclass.extend({
   injectGlobalStyles,
   insertIf,
   insertIfObj,
+  isClashEmbedMixedContent,
   isConfiguredOutboundSection,
   isIncyLink,
   isIpv4InSubnet,
   isLanIpv4,
   isNaiveUrl,
   isOnScreen,
+  isSubscriptionStale,
   isValidMac,
   listedDeviceIps,
   loadCoreCapabilities,
@@ -10472,12 +12219,14 @@ return baseclass.extend({
   logger,
   maskIP,
   newFeeds,
+  normalizeClashHost,
   onFirstVisible,
   onMount,
   parseConnections,
   parseCoreCapabilities,
   parseDnsBenchmark,
   parseDnsBenchmarkVia,
+  parseDomainEntry,
   parseFeedList,
   parseLanInfo,
   parsePinGuardEvents,
@@ -10486,6 +12235,7 @@ return baseclass.extend({
   parseSubscriptionInfo,
   parseUpdateNotice,
   parseValueList,
+  parseVpnStatus,
   preserveScrollForPage,
   prettyBytes,
   recentPinGuardEvents,
@@ -10501,6 +12251,7 @@ return baseclass.extend({
   splitProxyString,
   store,
   subscriptionInfoOf,
+  subscriptionIntervalSeconds,
   summarizeLogErrors,
   svgEl,
   toIpList,

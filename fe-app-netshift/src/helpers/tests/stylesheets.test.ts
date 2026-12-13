@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { styles as dashboard } from '../../netshift/tabs/dashboard/styles';
 import { styles as diagnostic } from '../../netshift/tabs/diagnostic/styles';
 import { styles as manager } from '../../netshift/tabs/manager/styles';
+import { styles as webui } from '../../netshift/tabs/webui/styles';
 import { styles as button } from '../../partials/button/styles';
 import { styles as modal } from '../../partials/modal/styles';
 
@@ -13,6 +14,7 @@ const SHEETS: Record<string, string> = {
   dashboard,
   diagnostic,
   manager,
+  webui,
   button,
   modal,
 };

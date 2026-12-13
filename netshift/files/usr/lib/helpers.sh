@@ -795,8 +795,27 @@ format_wget_error() {
     local url="$2"
     local message
 
-    message="$(tr '\n' ' ' < "$errfile" 2>/dev/null | sed 's/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//' | cut -c1-220)"
-    message="$(printf '%s' "$message" | sed 's#[Hh][Tt][Tt][Pp][Ss]\{0,1\}://[^[:space:]]*#<redacted-url>#g')"
+    # Redact URLs BEFORE truncating, strip CR/LF (uclient-fetch progress/status
+    # lines), and keep the tail when over 220 chars so HTTP/TLS/connection
+    # errors at the end are never pushed out by long URLs or connect banners.
+    message="$(awk '
+        {
+            gsub(/\015/, " ")
+            gsub(/[Hh][Tt][Tt][Pp]([Ss])?:\/\/[^ \t\015\012\047"]+/, "<redacted-url>")
+            gsub(/[ \t]+/, " ")
+            sub(/^ /, "")
+            sub(/ $/, "")
+            if (length($0) > 0) {
+                msg = (length(msg) > 0) ? (msg " " $0) : $0
+            }
+        }
+        END {
+            if (length(msg) > 220) {
+                msg = substr(msg, length(msg) - 219)
+            }
+            print msg
+        }
+    ' "$errfile" 2>/dev/null)"
     [ -n "$message" ] || message="no stderr from wget"
     printf '%s\n' "$message"
 }
@@ -1184,7 +1203,7 @@ core_has_tag() {
     tags="$(get_sing_box_tags)"
     [ -n "$tags" ] || return 0
 
-    core_has_tag_strict "$1"
+    printf '%s\n' "$tags" | tr ',' '\n' | grep -qx "$1"
 }
 
 # Returns 0 only when the core says it has the tag (for features that no usual
@@ -1879,6 +1898,16 @@ download_subscription() {
     return 1
 }
 
+# Checks whether a subscription URL is reachable before downloading it.
+# Arguments:
+#   $1 - subscription URL
+#   $2 - http proxy address (optional)
+#   $3 - retries (optional, default 3)
+#   $4 - wait seconds between retries (optional, default 2)
+#   $5 - timeout seconds (optional, default 5)
+#   $6 - insecure (optional, 0|1, default 0; when 1 adds --no-check-certificate)
+#   $7 - format preference (optional, "auto"|"xray"|"singbox", default "")
+#   $8 - cached/preferred User-Agent (optional, default "")
 check_subscription_connectivity() {
     # Same as download_subscription: the #fragment must not reach the server.
     local url="${1%%#*}"
@@ -1886,35 +1915,49 @@ check_subscription_connectivity() {
     local retries="${3:-3}"
     local wait="${4:-2}"
     local timeout="${5:-5}"
+    local insecure="${6:-0}"
+    local format_pref="${7:-}"
+    local cached_ua="${8:-}"
 
     subscription_url_is_http "$url" || return 1
 
     local user_agents device_os device_model kernel_version hwid
+    local cert_flag="" custom_identity=0
     device_os="${SUBSCRIPTION_DEVICE_OS:-OpenWrt Linux}"
     device_model="${SUBSCRIPTION_DEVICE_MODEL:-$(get_device_model)}"
     kernel_version="${SUBSCRIPTION_OS_VERSION:-$(get_kernel_version)}"
     hwid="${SUBSCRIPTION_HWID:-$(generate_hwid)}"
-    # The check goes in front of the download and a failed check skips it, so it
-    # must not ask for less than the download does. An app identity without a
-    # User-Agent makes the download probe the candidates, and a panel may accept
-    # only one of them: probe them here too. Otherwise one User-Agent, as before.
+    if [ "$insecure" = "1" ]; then
+        cert_flag="--no-check-certificate"
+    fi
     if [ -z "$SUBSCRIPTION_USER_AGENT" ] &&
         [ -n "$SUBSCRIPTION_HWID$SUBSCRIPTION_DEVICE_OS$SUBSCRIPTION_OS_VERSION$SUBSCRIPTION_DEVICE_MODEL" ]; then
-        user_agents="$(build_subscription_user_agent_candidates "" "" "")"
-    else
-        user_agents="$(get_subscription_user_agent "$SUBSCRIPTION_USER_AGENT")"
+        custom_identity=1
     fi
+    # The check goes in front of the download and a failed check skips it, so it
+    # must match the download's User-Agent ordering (respecting format preference
+    # and the cached winning UA). Further candidates are probed only when the
+    # server answered with an HTTP error (wget rc=8, e.g. 403/502 rejecting the
+    # default singbox/* UA) or when a custom app identity is set without an
+    # explicit User-Agent; DNS/connect/TLS errors short-circuit immediately so
+    # unreachable hosts never multiply latency.
+    user_agents="$(build_subscription_user_agent_candidates "$SUBSCRIPTION_USER_AGENT" "$cached_ua" "$format_pref")"
 
-    local attempt errfile user_agent
+    local attempt errfile user_agent SUBSCRIPTION_CONNECTIVITY_LAST_RC
     errfile="/tmp/netshift-subscription-check.$$"
     rm -f "$errfile"
     for attempt in $(seq 1 "$retries"); do
         while IFS= read -r user_agent; do
             [ -n "$user_agent" ] || continue
+            SUBSCRIPTION_CONNECTIVITY_LAST_RC=0
             if _check_subscription_connectivity_once "$url" "$http_proxy_address" "$timeout" "$errfile" \
-                "$attempt" "$retries" "$user_agent" "$hwid" "$device_os" "$device_model" "$kernel_version"; then
+                "$attempt" "$retries" "$user_agent" "$hwid" "$device_os" "$device_model" "$kernel_version" \
+                "$cert_flag"; then
                 rm -f "$errfile"
                 return 0
+            fi
+            if [ "$SUBSCRIPTION_CONNECTIVITY_LAST_RC" -ne 8 ] && [ "$custom_identity" -eq 0 ]; then
+                break
             fi
         done << EOF
 $user_agents
@@ -1928,27 +1971,35 @@ EOF
 }
 
 # One connectivity request with one User-Agent, retried over IPv4 when that may help.
+# Sets SUBSCRIPTION_CONNECTIVITY_LAST_RC to the wget exit code (8 when either the
+# primary or IPv4 attempt received an HTTP error from a reachable server).
 #   $1 URL, $2 proxy address, $3 timeout, $4 error file, $5 attempt, $6 retries,
-#   $7 User-Agent, $8 HWID, $9 device OS, $10 device model, $11 OS version
+#   $7 User-Agent, $8 HWID, $9 device OS, $10 device model, $11 OS version,
+#   $12 cert_flag ("" or "--no-check-certificate")
 _check_subscription_connectivity_once() {
     local url="$1" http_proxy_address="$2" timeout="$3" errfile="$4" attempt="$5" retries="$6"
     local user_agent="$7" hwid="$8" device_os="$9" device_model="${10}" kernel_version="${11}"
-    local family="any" rc
+    local cert_flag="${12:-}"
+    local family="any" rc primary_rc
 
-    set -- -q -T "$timeout"
+    # Omit -q so uclient-fetch/wget writes HTTP status codes and TLS/network
+    # diagnostics to $errfile for log_wget_failure (matching download_subscription).
+    set -- -T "$timeout"
     if should_force_wget_ipv4 "$url"; then
         family="ipv4"
         set -- "$@" -4
     fi
     if [ -n "$http_proxy_address" ]; then
         http_proxy="http://$http_proxy_address" https_proxy="http://$http_proxy_address" \
-            _wget_subscription_request "" "$user_agent" "$hwid" "$device_os" "$device_model" "$kernel_version" \
+            _wget_subscription_request "$cert_flag" "$user_agent" "$hwid" "$device_os" "$device_model" "$kernel_version" \
                 /dev/null "$errfile" "$url" "$@"
     else
-        _wget_subscription_request "" "$user_agent" "$hwid" "$device_os" "$device_model" "$kernel_version" \
+        _wget_subscription_request "$cert_flag" "$user_agent" "$hwid" "$device_os" "$device_model" "$kernel_version" \
             /dev/null "$errfile" "$url" "$@"
     fi
     rc=$?
+    primary_rc="$rc"
+    SUBSCRIPTION_CONNECTIVITY_LAST_RC="$rc"
     [ "$rc" -eq 0 ] && return 0
 
     log_wget_failure "Subscription connectivity" "$url" "$errfile" "$rc" "$attempt" "$retries" "$timeout" "$http_proxy_address" "$family"
@@ -1957,14 +2008,22 @@ _check_subscription_connectivity_once() {
     family="ipv4"
     if [ -n "$http_proxy_address" ]; then
         http_proxy="http://$http_proxy_address" https_proxy="http://$http_proxy_address" \
-            _wget_subscription_request "" "$user_agent" "$hwid" "$device_os" "$device_model" "$kernel_version" \
-                /dev/null "$errfile" "$url" -q -4 -T "$timeout"
+            _wget_subscription_request "$cert_flag" "$user_agent" "$hwid" "$device_os" "$device_model" "$kernel_version" \
+                /dev/null "$errfile" "$url" -4 -T "$timeout"
     else
-        _wget_subscription_request "" "$user_agent" "$hwid" "$device_os" "$device_model" "$kernel_version" \
-            /dev/null "$errfile" "$url" -q -4 -T "$timeout"
+        _wget_subscription_request "$cert_flag" "$user_agent" "$hwid" "$device_os" "$device_model" "$kernel_version" \
+            /dev/null "$errfile" "$url" -4 -T "$timeout"
     fi
     rc=$?
-    [ "$rc" -eq 0 ] && return 0
+    if [ "$rc" -eq 0 ]; then
+        SUBSCRIPTION_CONNECTIVITY_LAST_RC=0
+        return 0
+    fi
+    if [ "$rc" -eq 8 ] || [ "$primary_rc" -eq 8 ]; then
+        SUBSCRIPTION_CONNECTIVITY_LAST_RC=8
+    else
+        SUBSCRIPTION_CONNECTIVITY_LAST_RC="$rc"
+    fi
 
     log_wget_failure "Subscription connectivity IPv4 retry" "$url" "$errfile" "$rc" "$attempt" "$retries" "$timeout" "$http_proxy_address" "$family"
     return 1
@@ -2114,6 +2173,23 @@ xray_json_to_uri_lines() {
             safe($v) as $s
             | if $s == "" then empty else ($k + "=" + $s) end;
 
+        # Non-empty Xray certificate pin (string or array with a non-empty string).
+        # Empty arrays `[]` are common defaults in Xray JSON generators and MUST
+        # return false so clean TLS nodes are never downgraded to insecure.
+        def has_nonempty_pin($v):
+            (($v | type) == "string" and ($v | length) > 0)
+            or (($v | type) == "array" and any($v[]; (type == "string") and (length > 0)));
+
+        # True when Xray tlsSettings disables CA verification or pins leaf/chain
+        # DER SHA-256 hashes (sing-box 1.12-1.14 lacks leaf-DER cert SHA-256
+        # pinning, so pinned bare-IP/self-signed nodes map to insecure=true).
+        def tls_is_insecure($t):
+            (($t | type) == "object") and (
+                (($t.allowInsecure // $t.insecure // false) == true)
+                or has_nonempty_pin($t.pinnedPeerCertSha256)
+                or has_nonempty_pin($t.pinnedPeerCertChainSha256)
+            );
+
         # Number of a generic Happ/Remnawave tag: "proxy" -> 1, "proxy-N" -> N,
         # anything else -> null. Digits only, at most 6 (no regex on OpenWRT).
         def tag_num:
@@ -2224,6 +2300,9 @@ xray_json_to_uri_lines() {
                      [ kv("pbk"; $reality.publicKey),
                        kv("sid"; $reality.shortId),
                        kv("fp"; ($reality.fingerprint // "chrome")) ]
+                   elif $sec == "tls" then
+                     [ kv("fp"; ($tls.fingerprint // "")),
+                       (if tls_is_insecure($tls) then "allowInsecure=1" else empty end) ]
                    else
                      [ kv("fp"; ($tls.fingerprint // "")) ]
                    end)
@@ -2231,14 +2310,16 @@ xray_json_to_uri_lines() {
                 [ ("type=" + $net),
                   (if $sec != "" then ("security=" + ($sec)) else "security=tls" end),
                   kv("sni"; ($tls.serverName // "")),
-                  kv("fp"; ($tls.fingerprint // "")) ]
+                  kv("fp"; ($tls.fingerprint // "")),
+                  (if ($sec != "reality" and $sec != "none" and tls_is_insecure($tls))
+                   then "allowInsecure=1" else empty end) ]
               elif $ob.protocol == "hysteria" then
                 # Hysteria2: no stream transport, so DO NOT emit type=. The
                 # facade defaults security to tls for hysteria2 and reads
                 # sni/insecure (via _add_outbound_security), obfs/obfs-password.
                 ($ss.hysteriaSettings // {}) as $hy
                 | [ kv("sni"; ($tls.serverName // "")),
-                    (if (($tls.allowInsecure // $tls.insecure // false) == true)
+                    (if tls_is_insecure($tls)
                      then "insecure=1" else empty end) ]
                   + (if ($hy.obfs // "") != "" then
                        [ "obfs=salamander",
@@ -2356,6 +2437,48 @@ xray_json_count_unsupported() {
     ' "$src_file" 2>/dev/null || echo 0
 }
 
+# Count Xray-JSON TLS proxy outbounds carrying a non-empty pinnedPeerCertSha256
+# or pinnedPeerCertChainSha256. sing-box 1.12-1.14 lacks leaf-DER certificate
+# SHA-256 pinning, so xray_json_to_uri_lines degrades these nodes to
+# allowInsecure=1 / insecure=1 (tls.insecure: true); normalize_subscription_to_singbox
+# uses this count to log a single warning about the pinning downgrade.
+# Prints a single integer (0 when none / on any error).
+xray_json_count_pinned_certs() {
+    local src_file="$1"
+
+    [ -s "$src_file" ] || {
+        echo 0
+        return 0
+    }
+
+    jq -er '
+        def has_nonempty_pin($v):
+            (($v | type) == "string" and ($v | length) > 0)
+            or (($v | type) == "array" and any($v[]; (type == "string") and (length > 0)));
+
+        [ (if type == "array" then . else [.] end)[]
+          | (.outbounds // [])[]
+          | select(type == "object")
+          | select(.protocol == "vless" or .protocol == "trojan" or .protocol == "hysteria")
+          | select((.streamSettings.sockopt.dialerProxy // "") == "")
+          | select(.protocol != "hysteria"
+                   or ((.streamSettings.hysteriaSettings.version // 0) == 2))
+          | (.streamSettings // {}) as $ss
+          | ($ss.security // "") as $sec
+          | ($ss.tlsSettings // $ss.realitySettings // {}) as $tls
+          | select(
+              (.protocol == "vless" and $sec == "tls")
+              or (.protocol == "trojan" and $sec != "reality" and $sec != "none")
+              or (.protocol == "hysteria")
+            )
+          | select(($tls | type) == "object" and (
+              has_nonempty_pin($tls.pinnedPeerCertSha256)
+              or has_nonempty_pin($tls.pinnedPeerCertChainSha256)
+            ))
+        ] | length
+    ' "$src_file" 2>/dev/null || echo 0
+}
+
 # Fallback subscription parser.
 #
 # Many providers do not return a sing-box JSON config. Instead they return
@@ -2387,7 +2510,7 @@ normalize_subscription_to_singbox() {
     local pad_len bom work_dir body_file candidate_file
     local udp_over_tcp config new_config
     local line idx kept skipped final_count builder_tag builder_out_tag
-    local fragment display_name first_char xray_uris xray_unsupported
+    local fragment display_name first_char xray_uris xray_unsupported xray_pinned xray_src
 
     # The normalized body is cached per URL and reused until the next download,
     # so it must not depend on the per-section reality_mlkem option (set by
@@ -2435,16 +2558,27 @@ normalize_subscription_to_singbox() {
             log "Detected Xray JSON subscription for '$section'; converting proxy outbounds to share URIs" "debug"
             printf '%s\n' "$xray_uris" > "$work_dir/xray"
             unset xray_uris
+            xray_src="$body_file"
             body_file="$work_dir/xray"
             # Surface unsupported protocols (vmess) explicitly: they are dropped
             # by the converter because the facade cannot build them, and a silent
             # drop looks like a bug to the user.
-            xray_unsupported="$(xray_json_count_unsupported "$src_file")"
+            xray_unsupported="$(xray_json_count_unsupported "$xray_src")"
             case "$xray_unsupported" in
             '' | *[!0-9]*) xray_unsupported=0 ;;
             esac
             if [ "$xray_unsupported" -gt 0 ]; then
                 log "Xray JSON subscription for '$section' has $xray_unsupported VMess node(s); VMess is not supported and they were skipped" "warn"
+            fi
+            # Warn once when leaf/chain DER SHA-256 certificate pins were
+            # downgraded to tls.insecure=true (sing-box 1.12-1.14 lacks
+            # leaf-DER cert SHA-256 pinning).
+            xray_pinned="$(xray_json_count_pinned_certs "$xray_src")"
+            case "$xray_pinned" in
+            '' | *[!0-9]*) xray_pinned=0 ;;
+            esac
+            if [ "$xray_pinned" -gt 0 ]; then
+                log "Xray JSON subscription for '$section' has $xray_pinned node(s) using pinnedPeerCertSha256/pinnedPeerCertChainSha256; sing-box 1.12-1.14 lacks leaf-DER cert SHA-256 pinning, so they were degraded to tls.insecure=true (certificate verification disabled)" "warn"
             fi
         fi
         ;;

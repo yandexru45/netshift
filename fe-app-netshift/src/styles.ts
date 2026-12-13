@@ -1,5 +1,5 @@
 // language=CSS
-import { DashboardTab, DiagnosticTab, ManagerTab } from './netshift';
+import { DashboardTab, DiagnosticTab, ManagerTab, WebUITab } from './netshift';
 import { PartialStyles } from './partials';
 import { SKELETON_SHIMMER_DURATION } from './constants';
 
@@ -39,6 +39,7 @@ export const GlobalStyles = `
 ${DashboardTab.styles}
 ${DiagnosticTab.styles}
 ${ManagerTab.styles}
+${WebUITab.styles}
 ${PartialStyles}
 
 
@@ -64,7 +65,7 @@ ${PartialStyles}
  * diagnostics) fill the whole width of the page: some themes narrow the field of a
  * form row, and these tabs are not forms.
  */
-:is(#cbi-netshift-dashboard, #cbi-netshift-devices, #cbi-netshift-connections, #cbi-netshift-manager, #cbi-netshift-diagnostic) :is(.cbi-section-node, .cbi-value, .cbi-value-field) {
+:is(#cbi-netshift-dashboard, #cbi-netshift-webui, #cbi-netshift-devices, #cbi-netshift-connections, #cbi-netshift-manager, #cbi-netshift-diagnostic) :is(.cbi-section-node, .cbi-value, .cbi-value-field) {
     display: block;
     width: 100%;
     max-width: none;
@@ -75,7 +76,7 @@ ${PartialStyles}
     box-sizing: border-box;
 }
 
-:is(#cbi-netshift-dashboard, #cbi-netshift-devices, #cbi-netshift-connections, #cbi-netshift-manager, #cbi-netshift-diagnostic) .cbi-value-title {
+:is(#cbi-netshift-dashboard, #cbi-netshift-webui, #cbi-netshift-devices, #cbi-netshift-connections, #cbi-netshift-manager, #cbi-netshift-diagnostic) .cbi-value-title {
     display: none;
 }
 
@@ -108,6 +109,7 @@ ${PartialStyles}
     background-position: calc(100% - 1.1em) 55%, calc(100% - 0.8em) 55%;
     background-size: 0.3em 0.3em, 0.3em 0.3em;
     background-repeat: no-repeat;
+}
 
 /* Hide extra H3 for settings tab */
 #cbi-netshift-settings > h3 {
@@ -139,6 +141,75 @@ ${PartialStyles}
 
 #cbi-netshift-section ul.cbi-tabmenu {
     margin-bottom: var(--ns-gap);
+}
+
+/* Section summary chips and domain conflict warnings */
+.ns-section-overview {
+    display: grid;
+    grid-row-gap: 8px;
+    margin-bottom: 10px;
+}
+
+.ns-section-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.ns-section-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 0.85em;
+    line-height: 1.4;
+    border: 1px solid var(--ns-card-border, gray);
+    color: var(--text-color-high, inherit);
+}
+
+.ns-section-chip--info {
+    border-color: var(--ns-info, #2196f3);
+    color: var(--ns-info, #2196f3);
+}
+
+.ns-section-chip--warning {
+    border-color: var(--ns-warning, #f0ad4e);
+    color: var(--ns-warning, #f0ad4e);
+    font-weight: 600;
+}
+
+.ns-section-chip--accent {
+    border-color: var(--ns-success, #28a745);
+    color: var(--ns-success, #28a745);
+    font-weight: 600;
+}
+
+.ns-section-conflicts {
+    padding: 8px 10px;
+    border: var(--ns-card-border-width, 2px) solid var(--ns-warning, #f0ad4e);
+    border-radius: var(--ns-card-radius, 4px);
+    font-size: 0.9em;
+    margin-bottom: 10px;
+}
+
+.ns-section-overview .ns-section-conflicts {
+    margin-bottom: 0;
+}
+
+.ns-section-conflicts__title {
+    font-weight: 700;
+    color: var(--ns-warning, #f0ad4e);
+    margin-bottom: 4px;
+}
+
+.ns-section-conflicts__list {
+    margin: 0;
+    padding-left: 18px;
+}
+
+.ns-section-conflicts__list li {
+    overflow-wrap: anywhere;
 }
 
 /*

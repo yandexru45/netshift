@@ -6,6 +6,7 @@ export interface SubscriptionInfo {
   total: number | null;
   expire: number | null;
   title: string | null;
+  updateHours?: number | null;
   refreshState?: 'ok' | 'unreachable' | 'failed';
   usingCache?: boolean;
   lastSuccess?: number;
@@ -52,21 +53,34 @@ export function parseSubscriptionInfo(
 
     result[section] = entries
       .filter((entry) => entry && typeof entry === 'object')
-      .map((entry) => ({
-        upload: asNumberOrNull(entry.upload),
-        download: asNumberOrNull(entry.download),
-        total: asNumberOrNull(entry.total),
-        expire: asNumberOrNull(entry.expire),
-        title: typeof entry.title === 'string' ? entry.title : null,
-        ...(['ok', 'unreachable', 'failed'].includes(entry.refreshState)
-          ? {
-              refreshState: entry.refreshState,
-              usingCache: entry.usingCache === true,
-              lastSuccess: asNumberOrNull(entry.lastSuccess) ?? 0,
-              feedNumber: asNumberOrNull(entry.feedNumber) ?? undefined,
-            }
-          : {}),
-      }));
+      .map((entry) => {
+        const lastSuccess =
+          asNumberOrNull(entry.lastSuccess) ??
+          asNumberOrNull(entry.lastRefresh);
+        const updateHours = asNumberOrNull(entry.updateHours);
+        const hasRefreshState = ['ok', 'unreachable', 'failed'].includes(
+          entry.refreshState,
+        );
+
+        return {
+          upload: asNumberOrNull(entry.upload),
+          download: asNumberOrNull(entry.download),
+          total: asNumberOrNull(entry.total),
+          expire: asNumberOrNull(entry.expire),
+          title: typeof entry.title === 'string' ? entry.title : null,
+          ...(updateHours !== null && updateHours > 0 ? { updateHours } : {}),
+          ...(hasRefreshState
+            ? {
+                refreshState: entry.refreshState,
+                usingCache: entry.usingCache === true,
+                lastSuccess: lastSuccess ?? 0,
+                feedNumber: asNumberOrNull(entry.feedNumber) ?? undefined,
+              }
+            : lastSuccess !== null && lastSuccess > 0
+              ? { lastSuccess }
+              : {}),
+        };
+      });
   }
 
   return result;
@@ -89,6 +103,129 @@ export interface SubscriptionInfoLine {
 }
 
 const DAY_SECONDS = 86400;
+const HOUR_SECONDS = 3600;
+const MINUTE_SECONDS = 60;
+const DEFAULT_PROVIDER_UPDATE_HOURS = 24;
+
+const INTERVAL_SECONDS: Record<string, number> = {
+  '30m': 30 * MINUTE_SECONDS,
+  '1h': HOUR_SECONDS,
+  '3h': 3 * HOUR_SECONDS,
+  '6h': 6 * HOUR_SECONDS,
+  '12h': 12 * HOUR_SECONDS,
+  '1d': DAY_SECONDS,
+};
+
+function fmt(template: string, ...args: Array<string | number>): string {
+  let index = 0;
+
+  return template.replace(/%s/g, () => String(args[index++] ?? ''));
+}
+
+export function subscriptionIntervalSeconds(
+  interval?: string,
+  updateHours?: number | null,
+): number | null {
+  const key = interval || '1h';
+
+  if (key in INTERVAL_SECONDS) {
+    return INTERVAL_SECONDS[key];
+  }
+
+  if (key === 'provider') {
+    const hours =
+      typeof updateHours === 'number' &&
+      Number.isFinite(updateHours) &&
+      updateHours >= 1 &&
+      updateHours <= 720
+        ? updateHours
+        : DEFAULT_PROVIDER_UPDATE_HOURS;
+
+    return hours * HOUR_SECONDS;
+  }
+
+  return null;
+}
+
+export function formatSubscriptionSchedule(
+  interval?: string,
+  time?: string,
+  updateHours?: number | null,
+): string | null {
+  const key = interval || '1h';
+
+  switch (key) {
+    case '30m':
+      return _('Every 30 minutes');
+    case '1h':
+      return _('Every hour');
+    case '3h':
+      return _('Every 3 hours');
+    case '6h':
+      return _('Every 6 hours');
+    case '12h':
+      return _('Every 12 hours');
+    case '1d':
+      return time ? `${_('Every day')} (${time})` : _('Every day');
+    case 'provider': {
+      const hours =
+        typeof updateHours === 'number' &&
+        Number.isFinite(updateHours) &&
+        updateHours >= 1 &&
+        updateHours <= 720
+          ? updateHours
+          : DEFAULT_PROVIDER_UPDATE_HOURS;
+
+      return fmt(_('Provider (%sh)'), hours);
+    }
+    default:
+      return null;
+  }
+}
+
+export function formatRelativeAge(
+  timestampSec: number | undefined,
+  nowSec: number,
+): string | null {
+  if (!timestampSec || timestampSec <= 0 || timestampSec > nowSec) {
+    return null;
+  }
+
+  const diff = Math.floor(nowSec - timestampSec);
+
+  if (diff < MINUTE_SECONDS) {
+    return _('just now');
+  }
+
+  if (diff < HOUR_SECONDS) {
+    return fmt(_('%sm ago'), Math.floor(diff / MINUTE_SECONDS));
+  }
+
+  if (diff < DAY_SECONDS) {
+    return fmt(_('%sh ago'), Math.floor(diff / HOUR_SECONDS));
+  }
+
+  return fmt(_('%sd ago'), Math.floor(diff / DAY_SECONDS));
+}
+
+export function isSubscriptionStale(
+  lastSuccess: number | undefined,
+  interval: string | undefined,
+  nowSec: number,
+  updateHours?: number | null,
+): boolean {
+  if (!lastSuccess || lastSuccess <= 0 || lastSuccess > nowSec) {
+    return false;
+  }
+
+  const intervalSec = subscriptionIntervalSeconds(interval, updateHours);
+
+  if (!intervalSec) {
+    return false;
+  }
+
+  return nowSec - lastSuccess > 2 * intervalSec;
+}
 
 // `now` is in seconds. A total or an expire of 0 means "unlimited" in the
 // panels' convention.

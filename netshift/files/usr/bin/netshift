@@ -892,6 +892,7 @@ wait_for_subscription_connectivity() {
     local wait="${5:-5}"
     local timeout="${6:-5}"
     local attempt backup=""
+    local subscription_insecure subscription_format_preference urlhash user_agent_cache_path cached_user_agent=""
     local SUBSCRIPTION_HWID SUBSCRIPTION_DEVICE_OS SUBSCRIPTION_OS_VERSION SUBSCRIPTION_DEVICE_MODEL SUBSCRIPTION_USER_AGENT
 
     # Embedded Happ subscriptions are decoded locally and have no network endpoint.
@@ -900,10 +901,23 @@ wait_for_subscription_connectivity() {
     esac
 
     load_subscription_client_identity "$section"
+    subscription_insecure="$(uci -q get "netshift.${section}.subscription_insecure" 2> /dev/null)"
+    [ -n "$subscription_insecure" ] || subscription_insecure=0
+    subscription_format_preference="$(uci -q get "netshift.${section}.subscription_format_preference" 2> /dev/null)"
+    [ -n "$subscription_format_preference" ] || subscription_format_preference="auto"
+    if command -v get_subscription_url_hash > /dev/null 2>&1 &&
+        command -v get_subscription_user_agent_cache_path > /dev/null 2>&1; then
+        urlhash="$(get_subscription_url_hash "$subscription_url")"
+        user_agent_cache_path="$(get_subscription_user_agent_cache_path "$section" "$urlhash")"
+        [ -r "$user_agent_cache_path" ] && cached_user_agent="$(cat "$user_agent_cache_path" 2> /dev/null)"
+    fi
+
     [ -z "$service_proxy_address" ] || backup="$(get_download_backup_proxy)" || backup=""
     for attempt in $(seq 1 "$attempts"); do
-        if check_subscription_connectivity "$subscription_url" "$service_proxy_address" 1 0 "$timeout" ||
-            { [ -n "$backup" ] && check_subscription_connectivity "$subscription_url" "$backup" 1 0 "$timeout"; }; then
+        if check_subscription_connectivity "$subscription_url" "$service_proxy_address" 1 0 "$timeout" \
+            "$subscription_insecure" "$subscription_format_preference" "$cached_user_agent" ||
+            { [ -n "$backup" ] && check_subscription_connectivity "$subscription_url" "$backup" 1 0 "$timeout" \
+                "$subscription_insecure" "$subscription_format_preference" "$cached_user_agent"; }; then
             log "Subscription connectivity check passed for section '$section'" "info"
             return 0
         fi
@@ -6090,10 +6104,10 @@ configure_outbound_handler() {
     vpn)
         log "Configuring outbound in VPN connection type for the $section section"
         local interface_name domain_resolver_enabled domain_resolver_dns_type domain_resolver_dns_server \
-            domain_resolver_dns_server_address outbound_tag domain_resolver_tag dns_domain_resolver
+            domain_resolver_dns_server_address outbound_tag domain_resolver_tag="" dns_domain_resolver=""
 
         config_get interface_name "$section" "interface"
-        config_get domain_resolver_enabled "$section" "domain_resolver_enabled"
+        config_get_bool domain_resolver_enabled "$section" "domain_resolver_enabled" 0
         config_get domain_resolver_dns_type "$section" "domain_resolver_dns_type"
         config_get domain_resolver_dns_server "$section" "domain_resolver_dns_server"
 
@@ -6102,12 +6116,11 @@ configure_outbound_handler() {
             return 0
         fi
 
-        local outbound_tag
         outbound_tag="$(get_outbound_tag_by_section "$section")"
 
         if [ "$domain_resolver_enabled" -eq 1 ]; then
-            domain_resolver_dns_server_address="$(url_get_host "$dns_server")"
-            if ! is_ipv4 "$domain_resolver_dns_server_address"; then
+            domain_resolver_dns_server_address="$(url_get_host "$domain_resolver_dns_server")"
+            if ! is_ipv4 "$domain_resolver_dns_server_address" && ! is_ipv6 "$domain_resolver_dns_server_address"; then
                 dns_domain_resolver=$SB_BOOTSTRAP_SERVER_TAG
             fi
             domain_resolver_tag="$(get_domain_resolver_tag "$section")"
@@ -6215,11 +6228,38 @@ sing_box_configure_dns() {
     fi
 
     log "Adding DNS Rules"
-    local rewrite_ttl service_domains fakeip_subnets_enabled
+    local rewrite_ttl service_domains fakeip_subnets_enabled dns_https_query fakeip_query_types
     config_get rewrite_ttl "settings" "dns_rewrite_ttl" "60"
+    config_get dns_https_query "settings" "dns_https_query" "reject"
+    case "$dns_https_query" in
+    reject | direct_only | allow) ;;
+    *)
+        [ -z "$dns_https_query" ] || log "Unknown dns_https_query '$dns_https_query', using 'reject'" "warn"
+        dns_https_query="reject"
+        ;;
+    esac
 
     log "Adding DNS-level DoH prevention rules" "debug"
-    config=$(sing_box_cm_add_dns_reject_rule "$config" "query_type" "HTTPS")
+    case "$dns_https_query" in
+    reject)
+        config=$(sing_box_cm_add_dns_reject_rule "$config" "query_type" "HTTPS")
+        ;;
+    direct_only)
+        if command -v get_global_proxy_section > /dev/null 2>&1 && [ -n "$(get_global_proxy_section)" ]; then
+            # Under global_proxy=1, route.final is the proxy and SB_FAKEIP_DNS_RULE_TAG holds
+            # direct exclusions; reject HTTPS globally so proxied traffic cannot leak ipv4hint/alpn=h3.
+            log "dns_https_query=direct_only with global_proxy active: rejecting HTTPS DNS queries globally" "info"
+            config=$(sing_box_cm_add_dns_reject_rule "$config" "query_type" "HTTPS")
+        else
+            # Scoped HTTPS reject rule: patched only with non-exclusion/non-block proxied domain
+            # rule_sets in configure_routing_for_section_lists, and pruned when empty.
+            config=$(sing_box_cm_add_dns_reject_rule "$config" "query_type" "HTTPS" "${SB_HTTPS_DNS_REJECT_RULE_TAG:-https-dns-reject-rule-tag}")
+        fi
+        ;;
+    allow)
+        log "dns_https_query=allow: HTTPS (TYPE 65) DNS queries allowed for all domains" "info"
+        ;;
+    esac
     config=$(sing_box_cm_add_dns_reject_rule "$config" "domain_suffix" '"use-application-dns.net"')
     # Before the FakeIP rule (the first matching rule wins): the AAAA queries of the sections
     # that keep real IPv6 addresses. Their domains are patched in with the section lists.
@@ -6236,6 +6276,15 @@ sing_box_configure_dns() {
     config=$(sing_box_cm_add_dns_route_rule "$config" "$SB_FAKEIP_DNS_SERVER_TAG" "$SB_FAKEIP_SERVICE_DNS_RULE_TAG")
     config=$(sing_box_cm_patch_dns_route_rule "$config" "$SB_FAKEIP_SERVICE_DNS_RULE_TAG" "rewrite_ttl" "$rewrite_ttl")
     config=$(sing_box_cm_patch_dns_route_rule "$config" "$SB_FAKEIP_SERVICE_DNS_RULE_TAG" "domain" "$service_domains")
+    if [ "$dns_https_query" != "reject" ]; then
+        if netshift_ipv6_enabled; then
+            fakeip_query_types='["A","AAAA"]'
+        else
+            fakeip_query_types='["A"]'
+        fi
+        config=$(sing_box_cm_patch_dns_route_rule "$config" "$SB_FAKEIP_DNS_RULE_TAG" "query_type" "$fakeip_query_types")
+        config=$(sing_box_cm_patch_dns_route_rule "$config" "$SB_FAKEIP_SERVICE_DNS_RULE_TAG" "query_type" "$fakeip_query_types")
+    fi
 
     # After the FakeIP rule: a domain that is also in a proxy/VPN list stays on its
     # FakeIP path, the DNS sections only take over domains that go out directly.
@@ -6399,13 +6448,18 @@ configure_ipv6_real_dns_rule() {
 }
 
 # Adds a domain rule-set to the DNS rule(s) of the section being configured: its FakeIP (or
-# DNS section) rule and, when it keeps real IPv6 addresses, its AAAA rule.
+# DNS section) rule, its AAAA rule (when ipv6_dns_policy=real), and its scoped HTTPS reject rule
+# (when dns_https_query=direct_only on proxied sections).
 patch_section_dns_rule_set() {
     local ruleset_tag="$1"
 
     config=$(sing_box_cm_patch_dns_route_rule "$config" "${SECTION_DNS_RULE_TAG:-$SB_FAKEIP_DNS_RULE_TAG}" "rule_set" "$ruleset_tag")
     if [ -n "${SECTION_AAAA_RULE_TAG:-}" ]; then
         config=$(sing_box_cm_patch_dns_route_rule "$config" "$SECTION_AAAA_RULE_TAG" "rule_set" "$ruleset_tag")
+    fi
+    if [ -n "${SECTION_HTTPS_REJECT_RULE_TAG:-}" ] &&
+        ! rule_references_ruleset "dns" "$SECTION_HTTPS_REJECT_RULE_TAG" "$ruleset_tag"; then
+        config=$(sing_box_cm_patch_dns_route_rule "$config" "$SECTION_HTTPS_REJECT_RULE_TAG" "rule_set" "$ruleset_tag")
     fi
 }
 
@@ -6424,8 +6478,8 @@ prune_section_resolve_rules_without_domains() {
         .route.rules |= map(select(((.[$key] // "") | startswith($prefix) | not) or (.rule_set != null)))')
 }
 
-# Adds a rule-set to the route rule being configured and, when the section has its own DNS, to
-# its resolve rule (the lists the rule-set belongs to are the same). $3 is the kind of the list,
+# Adds a rule-set to the route rule being configured and, when the section resolves locally, to
+# its resolve rule(s) (the lists the rule-set belongs to are the same). $3 is the kind of the list,
 # domains (the default) or subnets: a subnet list has nothing to resolve and stays out of the
 # resolve rule (a resolve rule matching only on addresses would resolve nothing).
 patch_section_route_rule_set() {
@@ -6441,6 +6495,10 @@ patch_section_route_rule_set() {
     if [ "$list_type" = "domains" ] && [ -n "${SECTION_RESOLVE_RULE_TAG:-}" ] &&
         ! rule_references_ruleset "route" "$SECTION_RESOLVE_RULE_TAG" "$ruleset_tag"; then
         config=$(sing_box_cm_patch_route_rule "$config" "$SECTION_RESOLVE_RULE_TAG" "rule_set" "$ruleset_tag")
+    fi
+    if [ "$list_type" = "domains" ] && [ -n "${SECTION_RESOLVE_RULE_TAG_V6:-}" ] &&
+        ! rule_references_ruleset "route" "$SECTION_RESOLVE_RULE_TAG_V6" "$ruleset_tag"; then
+        config=$(sing_box_cm_patch_route_rule "$config" "$SECTION_RESOLVE_RULE_TAG_V6" "rule_set" "$ruleset_tag")
     fi
 }
 
@@ -7049,6 +7107,32 @@ sing_box_configure_route() {
         first_outbound_tag="$(get_outbound_tag_by_section "$first_outbound_section")"
     fi
     if [ -n "$first_outbound_tag" ]; then
+        if netshift_ipv6_enabled; then
+            local fo_conn_type fo_dns_server fo_own_dns fo_dr_enabled fo_dr_tag
+            config_get fo_conn_type "$first_outbound_section" "connection_type"
+            if [ "$fo_conn_type" = "vpn" ]; then
+                fo_dns_server="$SB_DNS_SERVER_TAG"
+                if command -v section_own_dns_tags > /dev/null 2>&1; then
+                    fo_own_dns="$(section_own_dns_tags "$first_outbound_section")"
+                    [ -n "$fo_own_dns" ] && fo_dns_server="${fo_own_dns%% *}"
+                fi
+                if [ "$fo_dns_server" = "$SB_DNS_SERVER_TAG" ]; then
+                    config_get_bool fo_dr_enabled "$first_outbound_section" "domain_resolver_enabled" 0
+                    if [ "$fo_dr_enabled" -eq 1 ]; then
+                        fo_dr_tag="$(get_domain_resolver_tag "$first_outbound_section")"
+                        if printf '%s' "$config" | jq -e --arg tag "$fo_dr_tag" \
+                            'any(.dns.servers[]?; .tag == $tag)' > /dev/null 2>&1; then
+                            fo_dns_server="$fo_dr_tag"
+                        fi
+                    fi
+                fi
+                config=$(printf '%s' "$config" | jq -c \
+                    --arg inbound "${SB_TPROXY_INBOUND_TAG}-v6" \
+                    --arg domain "$CHECK_PROXY_IP_DOMAIN" \
+                    --arg server "$fo_dns_server" \
+                    '.route.rules += [{action: "resolve", inbound: $inbound, domain: $domain, server: $server, strategy: "prefer_ipv6"}]')
+            fi
+        fi
         config=$(sing_box_cf_proxy_domain "$config" "$(tproxy_route_inbounds)" "$CHECK_PROXY_IP_DOMAIN" "$first_outbound_tag")
     else
         config=$(sing_box_cf_add_single_key_reject_rule "$config" "$(tproxy_route_inbounds)" "domain" "$CHECK_PROXY_IP_DOMAIN")
@@ -7078,6 +7162,35 @@ sing_box_configure_route() {
     foreach_active_section configure_routing_for_section_lists "section"
     if [ "$fakeip_subnet_lists" != '[]' ]; then
         configure_fakeip_subnets || log "Could not configure FakeIP by subnet" "warn"
+    fi
+
+    # Global-proxy VPN (route.final is a local direct+bind_interface VPN outbound):
+    # resolve unmatched IPv6 TProxy traffic with prefer_ipv6 right before route.final,
+    # AFTER every per-section proxy rule so proxy sections keep remote resolution.
+    if [ -n "$global_proxy_section" ] && [ "$route_final" != "$SB_DIRECT_OUTBOUND_TAG" ] && netshift_ipv6_enabled; then
+        local gp_conn_type gp_dns_server gp_own_dns gp_dr_enabled gp_dr_tag
+        config_get gp_conn_type "$global_proxy_section" "connection_type"
+        if [ "$gp_conn_type" = "vpn" ]; then
+            gp_dns_server="$SB_DNS_SERVER_TAG"
+            if command -v section_own_dns_tags > /dev/null 2>&1; then
+                gp_own_dns="$(section_own_dns_tags "$global_proxy_section")"
+                [ -n "$gp_own_dns" ] && gp_dns_server="${gp_own_dns%% *}"
+            fi
+            if [ "$gp_dns_server" = "$SB_DNS_SERVER_TAG" ]; then
+                config_get_bool gp_dr_enabled "$global_proxy_section" "domain_resolver_enabled" 0
+                if [ "$gp_dr_enabled" -eq 1 ]; then
+                    gp_dr_tag="$(get_domain_resolver_tag "$global_proxy_section")"
+                    if printf '%s' "$config" | jq -e --arg tag "$gp_dr_tag" \
+                        'any(.dns.servers[]?; .tag == $tag)' > /dev/null 2>&1; then
+                        gp_dns_server="$gp_dr_tag"
+                    fi
+                fi
+            fi
+            config=$(printf '%s' "$config" | jq -c \
+                --arg inbound "${SB_TPROXY_INBOUND_TAG}-v6" \
+                --arg server "$gp_dns_server" \
+                '.route.rules += [{action: "resolve", inbound: $inbound, server: $server, strategy: "prefer_ipv6"}]')
+        fi
     fi
 
     prune_dns_section_rules_without_domains
@@ -7113,12 +7226,19 @@ configure_fakeip_subnets() {
     config="$updated"
 }
 
-# The FakeIP rule of the lists carries "rule_set" only. Without a list (or with an empty one) it has
-# no condition at all and would give EVERY query of the router a FakeIP address: drop it. Called at the
-# end of sing_box_configure_route, once every section has added its lists.
+# The FakeIP rule of the lists (and, under dns_https_query=direct_only, the scoped HTTPS reject
+# rule) carries "rule_set" only. Without any list it would match EVERY query of the router: drop it.
+# Called at the end of sing_box_configure_route, once every section has added its lists.
 prune_fakeip_dns_rule_without_lists() {
-    config=$(printf '%s' "$config" | jq -c --arg tag "$SB_FAKEIP_DNS_RULE_TAG" --arg key "$SERVICE_TAG" '
-        .dns.rules |= map(select(((.[$key] // "") != $tag) or (((.rule_set // []) | if type == "array" then length else 1 end) > 0)))')
+    local https_reject_tag="${SB_HTTPS_DNS_REJECT_RULE_TAG:-https-dns-reject-rule-tag}"
+    config=$(printf '%s' "$config" | jq -c \
+        --arg tag "$SB_FAKEIP_DNS_RULE_TAG" \
+        --arg https_tag "$https_reject_tag" \
+        --arg key "$SERVICE_TAG" '
+        .dns.rules |= map(select(
+            (((.[$key] // "") != $tag) and ((.[$key] // "") != $https_tag))
+            or (((.rule_set // []) | if type == "array" then length else 1 end) > 0)
+        ))')
 }
 
 # A DNS section selects its queries by the domain rule-sets of its lists. A section
@@ -7155,6 +7275,31 @@ include_source_ips_in_routing_handler() {
                 sing_box_cm_add_route_rule \
                     "$config" "$rule_tag" "$(tproxy_route_inbounds)" "$(get_outbound_tag_by_section "$section")"
             )
+            if netshift_ipv6_enabled; then
+                local fr_conn_type fr_dns_server fr_own_dns fr_dr_enabled fr_dr_tag fr_resolve_tag
+                config_get fr_conn_type "$section" "connection_type"
+                if [ "$fr_conn_type" = "vpn" ]; then
+                    fr_dns_server="$SB_DNS_SERVER_TAG"
+                    if command -v section_own_dns_tags > /dev/null 2>&1; then
+                        fr_own_dns="$(section_own_dns_tags "$section")"
+                        [ -n "$fr_own_dns" ] && fr_dns_server="${fr_own_dns%% *}"
+                    fi
+                    if [ "$fr_dns_server" = "$SB_DNS_SERVER_TAG" ]; then
+                        config_get_bool fr_dr_enabled "$section" "domain_resolver_enabled" 0
+                        if [ "$fr_dr_enabled" -eq 1 ]; then
+                            fr_dr_tag="$(get_domain_resolver_tag "$section")"
+                            if printf '%s' "$config" | jq -e --arg tag "$fr_dr_tag" \
+                                'any(.dns.servers[]?; .tag == $tag)' > /dev/null 2>&1; then
+                                fr_dns_server="$fr_dr_tag"
+                            fi
+                        fi
+                    fi
+                    fr_resolve_tag="$(gen_id)"
+                    config=$(sing_box_cm_add_resolve_rule_before "$config" "$rule_tag" "$fr_resolve_tag" \
+                        "$fr_dns_server" "${SB_TPROXY_INBOUND_TAG}-v6" "prefer_ipv6")
+                    config_list_foreach "$section" "fully_routed_ips" include_source_ip_in_routing_handler "$fr_resolve_tag"
+                fi
+            fi
         fi
         config_list_foreach "$section" "fully_routed_ips" include_source_ip_in_routing_handler "$rule_tag"
     fi
@@ -7844,10 +7989,12 @@ configure_routing_for_section_lists() {
     config_get section_connection_type "$section" "connection_type"
     config_get_bool resolve_real_ip_for_routing "$section" "resolve_real_ip_for_routing" 0
 
-    local list_source_ips="" scope_resolve_tag="" section_fakeip_subnets=0
+    local list_source_ips="" section_fakeip_subnets=0 global_proxy=0
+    local dns_https_query
+    config_get dns_https_query "settings" "dns_https_query" "reject"
+    SECTION_HTTPS_REJECT_RULE_TAG=""
     case "$section_connection_type" in
     proxy | vpn)
-        local global_proxy
         config_get_bool global_proxy "$section" "global_proxy" 0
         if [ "$global_proxy" -eq 0 ]; then
             config_get list_source_ips "$section" "list_source_ips"
@@ -7865,6 +8012,10 @@ configure_routing_for_section_lists() {
             else
                 outbound_tag=$(get_outbound_tag_by_section "$section")
                 config=$(sing_box_cm_add_route_rule "$config" "$route_rule_tag" "$(tproxy_route_inbounds)" "$outbound_tag")
+            fi
+            if [ "$dns_https_query" = "direct_only" ] &&
+                { ! command -v get_global_proxy_section > /dev/null 2>&1 || [ -z "$(get_global_proxy_section)" ]; }; then
+                SECTION_HTTPS_REJECT_RULE_TAG="${SB_HTTPS_DNS_REJECT_RULE_TAG:-https-dns-reject-rule-tag}"
             fi
         fi
         ;;
@@ -7885,18 +8036,100 @@ configure_routing_for_section_lists() {
         ;;
     esac
 
-    # A VPN or exclusion section with its own DNS: its domains are resolved through the first of
-    # those servers by a resolve rule ahead of the route rule (the lists are patched into both).
+    # Local resolution rules ahead of the route rule (per-section domain rule_sets are patched in
+    # by patch_section_route_rule_set, and pruned if subnet-only by
+    # prune_section_resolve_rules_without_domains):
+    # - vpn/exclusion with own_dns_server, or any non-DNS section with resolve_real_ip_for_routing=1,
+    #   resolve locally on IPv4 (and on IPv6 with strategy=prefer_ipv6 when IPv6 is enabled).
+    # - With IPv6 enabled, locally-resolved sections (vpn, exclusion, global_proxy direct lists) also
+    #   get an inbound="tproxy-in-v6" resolve rule with strategy="prefer_ipv6".
+    # - Normal proxy sections (without resolve_real_ip_for_routing=1) stay without resolve rules.
     SECTION_RESOLVE_RULE_TAG=""
+    SECTION_RESOLVE_RULE_TAG_V6=""
     own_dns_tags="$(section_own_dns_tags "$section")"
-    case "$section_connection_type" in
-    vpn | exclusion)
-        if [ -n "$own_dns_tags" ] && [ -n "$route_rule_tag" ]; then
-            SECTION_RESOLVE_RULE_TAG="$SB_SECTION_RESOLVE_RULE_PREFIX$section"
-            config=$(sing_box_cm_add_resolve_rule_before "$config" "$route_rule_tag" "$SECTION_RESOLVE_RULE_TAG" "${own_dns_tags%% *}")
+    local section_resolve_server="" section_needs_v4_resolve=0 section_needs_v6_resolve=0
+    local section_dr_enabled=0 section_dr_tag=""
+    if [ "$section_connection_type" = "vpn" ] && [ "$global_proxy" -eq 0 ]; then
+        config_get_bool section_dr_enabled "$section" "domain_resolver_enabled" 0
+        if [ "$section_dr_enabled" -eq 1 ]; then
+            section_dr_tag="$(get_domain_resolver_tag "$section")"
+            if ! printf '%s' "$config" | jq -e --arg tag "$section_dr_tag" \
+                'any(.dns.servers[]?; .tag == $tag)' > /dev/null 2>&1; then
+                section_dr_tag=""
+            fi
         fi
-        ;;
-    esac
+    fi
+
+    if [ -n "$route_rule_tag" ]; then
+        case "$section_connection_type" in
+        vpn | exclusion)
+            if [ "$section_connection_type" = "vpn" ] && [ "$global_proxy" -eq 1 ]; then
+                # Under global_proxy=1, this section's lists route directly via SB_EXCLUSION_RULE_TAG
+                # (the VPN's own traffic is handled before route.final using the VPN's resolver).
+                if [ "$resolve_real_ip_for_routing" -eq 1 ]; then
+                    section_resolve_server="$SB_DNS_SERVER_TAG"
+                    section_needs_v4_resolve=1
+                fi
+                if netshift_ipv6_enabled; then
+                    section_resolve_server="$SB_DNS_SERVER_TAG"
+                    section_needs_v6_resolve=1
+                fi
+            else
+                if [ -n "$own_dns_tags" ]; then
+                    section_resolve_server="${own_dns_tags%% *}"
+                    section_needs_v4_resolve=1
+                elif [ "$resolve_real_ip_for_routing" -eq 1 ]; then
+                    section_resolve_server="${section_dr_tag:-$SB_DNS_SERVER_TAG}"
+                    section_needs_v4_resolve=1
+                fi
+                if netshift_ipv6_enabled; then
+                    [ -n "$section_resolve_server" ] || section_resolve_server="${section_dr_tag:-$SB_DNS_SERVER_TAG}"
+                    section_needs_v6_resolve=1
+                fi
+            fi
+            ;;
+        proxy)
+            if [ "$resolve_real_ip_for_routing" -eq 1 ]; then
+                section_resolve_server="${own_dns_tags:-$SB_DNS_SERVER_TAG}"
+                section_resolve_server="${section_resolve_server%% *}"
+                section_needs_v4_resolve=1
+                if netshift_ipv6_enabled; then
+                    section_needs_v6_resolve=1
+                fi
+            elif [ "$global_proxy" -eq 1 ] && netshift_ipv6_enabled; then
+                # Under global_proxy=1, this section's lists route directly via SB_EXCLUSION_RULE_TAG.
+                section_resolve_server="$SB_DNS_SERVER_TAG"
+                section_needs_v6_resolve=1
+            fi
+            ;;
+        block)
+            if [ "$resolve_real_ip_for_routing" -eq 1 ]; then
+                section_resolve_server="$SB_DNS_SERVER_TAG"
+                section_needs_v4_resolve=1
+                if netshift_ipv6_enabled; then
+                    section_needs_v6_resolve=1
+                fi
+            fi
+            ;;
+        esac
+    fi
+
+    if [ "$section_needs_v4_resolve" -eq 1 ] && [ "$section_needs_v6_resolve" -eq 1 ]; then
+        SECTION_RESOLVE_RULE_TAG="$SB_SECTION_RESOLVE_RULE_PREFIX$section"
+        SECTION_RESOLVE_RULE_TAG_V6="${SB_SECTION_RESOLVE_RULE_PREFIX}${section}-v6"
+        config=$(sing_box_cm_add_resolve_rule_before "$config" "$route_rule_tag" \
+            "$SECTION_RESOLVE_RULE_TAG" "$section_resolve_server" "$SB_TPROXY_INBOUND_TAG" "prefer_ipv4")
+        config=$(sing_box_cm_add_resolve_rule_before "$config" "$route_rule_tag" \
+            "$SECTION_RESOLVE_RULE_TAG_V6" "$section_resolve_server" "${SB_TPROXY_INBOUND_TAG}-v6" "prefer_ipv6")
+    elif [ "$section_needs_v4_resolve" -eq 1 ]; then
+        SECTION_RESOLVE_RULE_TAG="$SB_SECTION_RESOLVE_RULE_PREFIX$section"
+        config=$(sing_box_cm_add_resolve_rule_before "$config" "$route_rule_tag" \
+            "$SECTION_RESOLVE_RULE_TAG" "$section_resolve_server")
+    elif [ "$section_needs_v6_resolve" -eq 1 ]; then
+        SECTION_RESOLVE_RULE_TAG_V6="${SB_SECTION_RESOLVE_RULE_PREFIX}${section}-v6"
+        config=$(sing_box_cm_add_resolve_rule_before "$config" "$route_rule_tag" \
+            "$SECTION_RESOLVE_RULE_TAG_V6" "$section_resolve_server" "${SB_TPROXY_INBOUND_TAG}-v6" "prefer_ipv6")
+    fi
 
     if [ -n "$community_lists" ]; then
         log "Processing community list routing rules for '$section' section"
@@ -7935,19 +8168,13 @@ configure_routing_for_section_lists() {
             "subnets" "$section" "$route_rule_tag"
     fi
 
-    # The section's own resolve rule (above) already resolves its domains before the route rule.
-    if [ "$resolve_real_ip_for_routing" -eq 1 ] && [ "$section_connection_type" != "dns" ] &&
-        [ -z "$SECTION_RESOLVE_RULE_TAG" ]; then
-        [ -n "$own_dns_tags" ] || own_dns_tags="$SB_DNS_SERVER_TAG"
-        scope_resolve_tag="$(gen_id)"
-        config=$(sing_box_cm_add_resolve_rule "$config" "$route_rule_tag" "$scope_resolve_tag" "${own_dns_tags%% *}")
-        log "Added resolve rule for '$section' section" "debug"
-    fi
     if [ -n "${list_source_ips:-}" ]; then
         config_list_foreach "$section" "list_source_ips" include_source_ip_in_routing_handler "$route_rule_tag"
-        scope_resolve_tag="${SECTION_RESOLVE_RULE_TAG:-$scope_resolve_tag}"
-        if [ -n "$scope_resolve_tag" ]; then
-            config_list_foreach "$section" "list_source_ips" include_source_ip_in_routing_handler "$scope_resolve_tag"
+        if [ -n "${SECTION_RESOLVE_RULE_TAG:-}" ]; then
+            config_list_foreach "$section" "list_source_ips" include_source_ip_in_routing_handler "$SECTION_RESOLVE_RULE_TAG"
+        fi
+        if [ -n "${SECTION_RESOLVE_RULE_TAG_V6:-}" ]; then
+            config_list_foreach "$section" "list_source_ips" include_source_ip_in_routing_handler "$SECTION_RESOLVE_RULE_TAG_V6"
         fi
     fi
 }
@@ -8181,6 +8408,95 @@ configure_remote_domain_or_subnet_list_handler() {
     esac
 }
 
+get_clash_api_secret() {
+    local enable_yacd enable_yacd_wan_access yacd_secret_key
+    config_get_bool enable_yacd "settings" "enable_yacd" 0
+    config_get_bool enable_yacd_wan_access "settings" "enable_yacd_wan_access" 0
+    [ "$enable_yacd" -eq 1 ] && [ "$enable_yacd_wan_access" -eq 1 ] || return 0
+    config_get yacd_secret_key "settings" "yacd_secret_key"
+    [ -n "$yacd_secret_key" ] && printf '%s' "$yacd_secret_key"
+}
+
+resolve_clash_ui_url() {
+    local yacd_ui yacd_ui_url
+    config_get yacd_ui "settings" "yacd_ui" "yacd"
+    case "$yacd_ui" in
+    yacd) printf '%s' "$CLASH_UI_PRESET_YACD_URL" ;;
+    metacubexd) printf '%s' "$CLASH_UI_PRESET_METACUBEXD_URL" ;;
+    miboard) printf '%s' "$CLASH_UI_PRESET_MIBOARD_URL" ;;
+    custom)
+        config_get yacd_ui_url "settings" "yacd_ui_url"
+        if printf '%s' "$yacd_ui_url" | grep -Eq '^https?://[^[:space:]]+$'; then
+            printf '%s' "$yacd_ui_url"
+        else
+            log "Invalid yacd_ui_url '$(redact_url_for_log "$yacd_ui_url")', falling back to YACD" "warn"
+            printf '%s' "$CLASH_UI_PRESET_YACD_URL"
+        fi
+        ;;
+    *)
+        log "Unknown yacd_ui '$yacd_ui', falling back to YACD" "warn"
+        printf '%s' "$CLASH_UI_PRESET_YACD_URL"
+        ;;
+    esac
+}
+
+resolve_clash_ui_dir() {
+    local storage workdir
+    config_get storage "settings" "yacd_ui_storage" "flash"
+    if [ "$storage" = "tmp" ]; then
+        printf '%s/ui' "$TMP_SING_BOX_FOLDER"
+        return 0
+    fi
+    workdir="$(uci_get "sing-box" "main" "workdir")"
+    [ -n "$workdir" ] || workdir="$CLASH_UI_DEFAULT_WORKDIR"
+    printf '%s/ui' "${workdir%/}"
+}
+
+# Tracks the configured UI URL in a sibling marker (${ui_dir}.netshift-url,
+# outside $ui_dir so sing-box still sees an empty/missing dir and downloads
+# the archive). Removes stale UI files when switching presets/URLs.
+sync_clash_ui_dir() {
+    local ui_dir="$1"
+    local download_url="$2"
+    local marker="${ui_dir}.netshift-url"
+    local prev_url=""
+
+    case "$ui_dir" in
+    */ui) ;;
+    *) return 1 ;;
+    esac
+    if [ "$ui_dir" = "/" ] || [ "$ui_dir" = "/ui" ]; then
+        return 1
+    fi
+
+    if [ -f "$marker" ]; then
+        prev_url="$(cat "$marker" 2> /dev/null)"
+        if [ "$prev_url" != "$download_url" ]; then
+            rm -rf -- "$ui_dir"
+        fi
+    elif [ -d "$ui_dir" ] && [ "$download_url" != "$CLASH_UI_PRESET_YACD_URL" ]; then
+        rm -rf -- "$ui_dir"
+    fi
+
+    if [ -d "$ui_dir" ] && [ ! -f "$ui_dir/index.html" ]; then
+        rm -rf -- "$ui_dir"
+    fi
+
+    mkdir -p "$(dirname "$ui_dir")"
+    printf '%s\n' "$download_url" > "$marker"
+}
+
+get_clash_ui_download_detour() {
+    local download_components_via_proxy section
+    config_get_bool download_components_via_proxy "settings" "download_components_via_proxy" 0
+    if [ "$download_components_via_proxy" -eq 1 ]; then
+        config_get section "settings" "download_lists_via_proxy_section"
+        if [ -n "$section" ] && ! download_proxy_section_is_unavailable "$section"; then
+            get_outbound_tag_by_section "$section"
+        fi
+    fi
+}
+
 sing_box_configure_experimental() {
     log "Configure the experimental section of a sing-box JSON configuration"
 
@@ -8205,17 +8521,22 @@ sing_box_configure_experimental() {
     fi
 
     if [ "$enable_yacd" -eq 1 ]; then
-        log "YACD is enabled, enabling Clash API with downloadable YACD" "debug"
-        local yacd_secret_key external_controller_ui
-        config_get yacd_secret_key "settings" "yacd_secret_key"
-        external_controller_ui="ui"
+        log "YACD is enabled, enabling Clash API with downloadable Web UI" "debug"
+        local yacd_secret_key external_controller_ui ui_download_url ui_download_detour
+        yacd_secret_key="$(get_clash_api_secret)"
+        external_controller_ui="$(resolve_clash_ui_dir)"
+        ui_download_url="$(resolve_clash_ui_url)"
+        ui_download_detour="$(get_clash_ui_download_detour)"
+        sync_clash_ui_dir "$external_controller_ui" "$ui_download_url"
 
         config=$(
             sing_box_cm_configure_clash_api \
                 "$config" \
                 "$clash_api_controller_address:$SB_CLASH_API_CONTROLLER_PORT" \
                 "$external_controller_ui" \
-                "$yacd_secret_key"
+                "$yacd_secret_key" \
+                "$ui_download_url" \
+                "$ui_download_detour"
         )
     else
         log "YACD is disabled, enabling Clash API in online mode" "debug"
@@ -8988,15 +9309,17 @@ sing_box_fetch_ifconfig_with_timeout() {
 
 get_clash_selected_outbound_tag() {
     local outbound_tag="$1"
-    local controller_address encoded_tag selected_tag i
+    local controller_address encoded_tag selected_tag i secret auth_header=""
 
     controller_address="$(get_service_listen_address 2>/dev/null)"
     [ -z "$controller_address" ] && controller_address="127.0.0.1"
+    secret="$(get_clash_api_secret)"
+    [ -n "$secret" ] && auth_header="Authorization: Bearer $secret"
 
     i=0
     while [ "$i" -lt 5 ]; do
         encoded_tag="$(printf '%s' "$outbound_tag" | jq -sRr @uri 2>/dev/null)"
-        selected_tag="$(curl -m 3 -s "http://$controller_address:$SB_CLASH_API_CONTROLLER_PORT/proxies/$encoded_tag" \
+        selected_tag="$(curl -m 3 -s --header "$auth_header" "http://$controller_address:$SB_CLASH_API_CONTROLLER_PORT/proxies/$encoded_tag" \
             | jq -r '.now // ""' 2>/dev/null)"
 
         if [ -z "$selected_tag" ] || [ "$selected_tag" = "$outbound_tag" ]; then
@@ -9051,6 +9374,8 @@ check_proxy() {
                 elif .key == "fingerprint" then
                     .value = "MASKED"
                 elif .key == "server_port" then
+                    .value = "MASKED"
+                elif .key == "secret" and (.value | type == "string" and length > 0) then
                     .value = "MASKED"
                 else . end
             )
@@ -9192,6 +9517,8 @@ show_sing_box_config() {
                 elif .key == "fingerprint" then
                     .value = "MASKED"
                 elif .key == "server_port" then
+                    .value = "MASKED"
+                elif .key == "secret" and (.value | type == "string" and length > 0) then
                     .value = "MASKED"
                 else . end
             )
@@ -10214,14 +10541,15 @@ check_servers_worker() {
 # The member a group currently uses (Clash API /proxies/<tag>.now).
 clash_api_group_now() {
     local tag="$1"
-    local address enable_yacd_wan_access secret now
+    local address secret="" now
 
     address="$(get_service_listen_address)"
     [ -n "$address" ] || address="127.0.0.1"
-    config_get_bool enable_yacd_wan_access "settings" "enable_yacd_wan_access" 0
-    config_get secret "settings" "yacd_secret_key"
+    if command -v get_clash_api_secret > /dev/null 2>&1; then
+        secret="$(get_clash_api_secret)"
+    fi
 
-    if [ "$enable_yacd_wan_access" -eq 1 ] && [ -n "$secret" ]; then
+    if [ -n "$secret" ]; then
         now="$(curl -s --max-time 2 \
             --header "Authorization: Bearer $secret" \
             "http://$address:$SB_CLASH_API_CONTROLLER_PORT/proxies/$(printf '%s' "$tag" | jq -sRr @uri)" 2> /dev/null |
@@ -10354,14 +10682,13 @@ clash_api() {
         TEST_URL="$LATENCY_TEST_URL_DEFAULT"
     fi
 
-    local enable_yacd_wan_access yacd_secret_key auth_header
+    local enable_yacd enable_yacd_wan_access yacd_secret_key auth_header=""
+    config_get_bool enable_yacd "settings" "enable_yacd" 0
     config_get_bool enable_yacd_wan_access "settings" "enable_yacd_wan_access" 0
     config_get yacd_secret_key "settings" "yacd_secret_key"
 
-    if [ "$enable_yacd_wan_access" -eq 1 ]; then
+    if [ "$enable_yacd" -eq 1 ] && [ "$enable_yacd_wan_access" -eq 1 ] && [ -n "$yacd_secret_key" ]; then
         auth_header="Authorization: Bearer $yacd_secret_key"
-    else
-        auth_header=""
     fi
 
     case "$action" in
@@ -10526,8 +10853,49 @@ clash_api() {
         esac
         ;;
 
+    ui_status)
+        local enable_yacd storage workdir ui_dir ready="false"
+        config_get_bool enable_yacd "settings" "enable_yacd" 0
+        config_get storage "settings" "yacd_ui_storage" "flash"
+        if [ "$storage" = "tmp" ]; then
+            ui_dir="$TMP_SING_BOX_FOLDER/ui"
+        else
+            workdir="$(uci_get "sing-box" "main" "workdir")"
+            [ -n "$workdir" ] || workdir="$CLASH_UI_DEFAULT_WORKDIR"
+            ui_dir="${workdir%/}/ui"
+        fi
+        [ -f "$ui_dir/index.html" ] && ready="true"
+        jq -n -c --argjson enabled "$enable_yacd" --argjson ready "$ready" --arg dir "$ui_dir" \
+            '{enabled:$enabled,ready:$ready,dir:$dir}'
+        ;;
+
+    upgrade_ui)
+        local enable_yacd response http_code body
+        config_get_bool enable_yacd "settings" "enable_yacd" 0
+        if [ "$enable_yacd" -ne 1 ]; then
+            echo '{"success":false,"error":"Web UI is disabled"}'
+            return 1
+        fi
+        response=$(
+            curl -sS -X POST --max-time 60 -w "\n%{http_code}" "$CLASH_URL/upgrade/ui" \
+                --header "$auth_header" 2>&1
+        )
+        http_code=$(printf '%s\n' "$response" | tail -n 1)
+        body=$(printf '%s\n' "$response" | sed '$d')
+        case "$http_code" in
+        200 | 204)
+            jq -n -c '{success:true}'
+            ;;
+        *)
+            jq -n -c --arg code "$http_code" --arg msg "$body" \
+                '{success:false,http_code:$code,error:$msg}'
+            return 1
+            ;;
+        esac
+        ;;
+
     *)
-        echo '{"error":"unknown action","available":["get_proxies","get_proxy_latency","get_group_latency","set_group_proxy","get_connections","close_connection","close_connections"]}' | jq .
+        echo '{"error":"unknown action","available":["get_proxies","get_proxy_latency","get_group_latency","set_group_proxy","get_connections","close_connection","close_connections","ui_status","upgrade_ui"]}' | jq .
         return 1
         ;;
     esac
@@ -10816,14 +11184,16 @@ global_check() {
     fi
 
     if uci show network | grep -q route_allowed_ips; then
-        uci show network | grep "wireguard_.*\.route_allowed_ips='1'" | cut -d'.' -f1-2 | while read -r peer_section; do
+        uci show network | grep -E "(wireguard|amneziawg)_.*\.route_allowed_ips='?1'?$" | cut -d'.' -f1-2 | while read -r peer_section; do
             local allowed_ips
             allowed_ips=$(uci get "${peer_section}.allowed_ips" 2> /dev/null)
 
-            if [ "$allowed_ips" = "0.0.0.0/0" ]; then
+            case " $allowed_ips " in
+            *" 0.0.0.0/0 "*)
                 print_global "━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                print_global "⚠️ WG Route allowed IP enabled with 0.0.0.0/0"
-            fi
+                print_global "⚠️ WG/AWG Route allowed IP enabled with 0.0.0.0/0 ($peer_section)"
+                ;;
+            esac
         done
     fi
 
@@ -10860,6 +11230,138 @@ global_check() {
     else
         print_global "❌ Sing-box does NOT work with FakeIP: $fakeip_address"
     fi
+}
+
+_get_vpn_status_section() {
+    local section="$1"
+    local connection_type iface sys_net up operstate flags_raw rx_bytes tx_bytes
+    local proto dump peer_info wg_ep wg_hs wg_rx wg_tx endpoint latest_handshake
+    local iface_safe=0 next
+
+    config_get connection_type "$section" "connection_type"
+    [ "$connection_type" = "vpn" ] || return 0
+
+    config_get iface "$section" "interface" ""
+    sys_net="${NETSHIFT_SYS_CLASS_NET:-/sys/class/net}"
+    up="false"
+    operstate="down"
+    rx_bytes=0
+    tx_bytes=0
+    proto="other"
+    endpoint=""
+    latest_handshake=0
+
+    case "$iface" in
+    "" | */* | .* | *[[:space:]]*) iface_safe=0 ;;
+    *) iface_safe=1 ;;
+    esac
+
+    if [ "$iface_safe" -eq 1 ] && [ -d "$sys_net/$iface" ]; then
+        operstate="$(tr -d '\r\n' < "$sys_net/$iface/operstate" 2> /dev/null)"
+        [ -n "$operstate" ] || operstate="unknown"
+        flags_raw="$(tr -d '\r\n' < "$sys_net/$iface/flags" 2> /dev/null)"
+        rx_bytes="$(tr -d '\r\n' < "$sys_net/$iface/statistics/rx_bytes" 2> /dev/null)"
+        tx_bytes="$(tr -d '\r\n' < "$sys_net/$iface/statistics/tx_bytes" 2> /dev/null)"
+        case "$rx_bytes" in "" | *[!0-9]*) rx_bytes=0 ;; esac
+        case "$tx_bytes" in "" | *[!0-9]*) tx_bytes=0 ;; esac
+
+        if [ "$operstate" = "up" ]; then
+            up="true"
+        elif [ "$operstate" = "unknown" ]; then
+            case "$flags_raw" in
+            0[xX][0-9a-fA-F]* | [0-9]*)
+                if [ $((flags_raw & 1)) -ne 0 ] 2> /dev/null; then
+                    up="true"
+                fi
+                ;;
+            esac
+        fi
+    fi
+
+    dump=""
+    if [ "$iface_safe" -eq 1 ]; then
+        if command -v awg > /dev/null 2>&1 && dump="$(awg show "$iface" dump 2> /dev/null)" && [ -n "$dump" ]; then
+            proto="amneziawg"
+        elif command -v wg > /dev/null 2>&1 && dump="$(wg show "$iface" dump 2> /dev/null)" && [ -n "$dump" ]; then
+            proto="wireguard"
+        fi
+    fi
+
+    if [ -n "$dump" ]; then
+        # Skip line 1 (interface line containing private key) and never touch $2 (preshared key).
+        # Peer columns (tab-separated): $1=pubkey $2=psk $3=endpoint $4=allowed_ips $5=latest_handshake $6=rx $7=tx
+        peer_info="$(printf '%s\n' "$dump" | awk -F '\t' '
+            BEGIN { best_hs = -1; best_hs_str = "0"; best_ep = ""; sum_rx = 0; sum_tx = 0 }
+            NR == 1 { next }
+            {
+                hs = ($5 ~ /^[0-9]+$/) ? ($5 + 0) : 0
+                rx_i = ($6 ~ /^[0-9]+$/) ? ($6 + 0) : 0
+                tx_i = ($7 ~ /^[0-9]+$/) ? ($7 + 0) : 0
+                sum_rx += rx_i
+                sum_tx += tx_i
+                if (hs > best_hs) {
+                    best_hs = hs
+                    best_hs_str = ($5 ~ /^[0-9]+$/) ? $5 : "0"
+                    best_ep = ($3 == "(none)") ? "" : $3
+                    gsub(/\|/, "", best_ep)
+                }
+            }
+            END {
+                printf "%s|%s|%.0f|%.0f\n", best_ep, best_hs_str, sum_rx, sum_tx
+            }
+        ')"
+        IFS='|' read -r wg_ep wg_hs wg_rx wg_tx << EOF
+$peer_info
+EOF
+        endpoint="$wg_ep"
+        case "$wg_hs" in
+        "" | *[!0-9]*) latest_handshake=0 ;;
+        *) latest_handshake="$wg_hs" ;;
+        esac
+        case "$wg_rx" in
+        "" | 0 | *[!0-9]*) ;;
+        *) rx_bytes="$wg_rx" ;;
+        esac
+        case "$wg_tx" in
+        "" | 0 | *[!0-9]*) ;;
+        *) tx_bytes="$wg_tx" ;;
+        esac
+    fi
+
+    rx_bytes="$(printf '%s' "$rx_bytes" | sed 's/^0*\([0-9]\)/\1/')"
+    tx_bytes="$(printf '%s' "$tx_bytes" | sed 's/^0*\([0-9]\)/\1/')"
+    latest_handshake="$(printf '%s' "$latest_handshake" | sed 's/^0*\([0-9]\)/\1/')"
+    [ -n "$rx_bytes" ] || rx_bytes=0
+    [ -n "$tx_bytes" ] || tx_bytes=0
+    [ -n "$latest_handshake" ] || latest_handshake=0
+
+    next="$(printf '%s' "$VPN_STATUS_RESULT" | jq -c \
+        --arg section "$section" \
+        --arg iface "$iface" \
+        --argjson up "$up" \
+        --arg operstate "$operstate" \
+        --argjson rx_bytes "$rx_bytes" \
+        --argjson tx_bytes "$tx_bytes" \
+        --arg proto "$proto" \
+        --arg endpoint "$endpoint" \
+        --argjson latest_handshake "$latest_handshake" \
+        '.[$section] = {
+            interface: $iface,
+            up: $up,
+            operstate: $operstate,
+            rx_bytes: $rx_bytes,
+            tx_bytes: $tx_bytes,
+            proto: $proto,
+            endpoint: $endpoint,
+            latest_handshake: $latest_handshake
+        }' 2> /dev/null)" || return 0
+    VPN_STATUS_RESULT="$next"
+}
+
+get_vpn_status() {
+    VPN_STATUS_RESULT="{}"
+    config_foreach _get_vpn_status_section "section"
+    printf '%s\n' "$VPN_STATUS_RESULT"
 }
 
 show_help() {
@@ -10910,6 +11412,7 @@ Available commands:
                             with --section the given servers go the way of that section's own DNS
     get_community_catalog   Print available community list names as JSON
     get_subscription_info   Print the traffic and expiry the subscription panels report as JSON
+    get_vpn_status          Print interface, handshake and byte counters of VPN sections as JSON
     clash_api               Clash API interface for managing proxies and groups
     show_config             Display current NetShift configuration
     show_version            Show NetShift version
@@ -11075,6 +11578,9 @@ get_community_catalog)
     ;;
 get_subscription_info)
     get_subscription_info
+    ;;
+get_vpn_status)
+    get_vpn_status
     ;;
 clash_api)
     clash_api "$2" "$3" "$4" "${5:-}"

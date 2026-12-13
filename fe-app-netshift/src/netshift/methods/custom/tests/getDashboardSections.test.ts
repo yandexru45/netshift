@@ -175,3 +175,117 @@ describe('getDashboardSections: a fresh install', () => {
     });
   });
 });
+
+describe('getDashboardSections: VPN status, selectionInfo & subscription schedule', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('does not call getVpnStatus when no VPN section exists', async () => {
+    vi.stubGlobal('uci', {
+      load: async () => undefined,
+      sections: () => [
+        {
+          '.name': 'sub',
+          '.type': 'section',
+          connection_type: 'proxy',
+          proxy_config_type: 'subscription',
+          subscription_url: ['https://example.com/sub'],
+          subscription_update_interval: '1d',
+          subscription_update_time: '04:30',
+          urltest_tolerance: '80',
+        },
+      ],
+    });
+    vi.spyOn(NetShiftShellMethods, 'getClashApiProxies').mockResolvedValue({
+      success: true,
+      data: {
+        proxies: proxies({
+          'node-1': { history: [{ time: '', delay: 50 }] },
+          'node-2': { history: [{ time: '', delay: 130 }] },
+          'sub-urltest-out': {
+            type: 'URLTest',
+            now: 'node-1',
+            all: ['node-1', 'node-2'],
+          },
+          'sub-out': {
+            type: 'Selector',
+            now: 'node-2',
+            all: ['sub-urltest-out', 'node-1', 'node-2'],
+          },
+        }),
+      },
+    } as Awaited<ReturnType<typeof NetShiftShellMethods.getClashApiProxies>>);
+    vi.spyOn(NetShiftShellMethods, 'getGeoipFlags').mockResolvedValue({
+      success: true,
+      data: {},
+    } as Awaited<ReturnType<typeof NetShiftShellMethods.getGeoipFlags>>);
+    const vpnSpy = vi.spyOn(NetShiftShellMethods, 'getVpnStatus');
+
+    const { data } = await getDashboardSections();
+
+    expect(vpnSpy).not.toHaveBeenCalled();
+    expect(data[0].subscriptionUpdateInterval).toBe('1d');
+    expect(data[0].subscriptionUpdateTime).toBe('04:30');
+    expect(data[0].selectionInfo).toMatchObject({
+      mode: 'manual',
+      autoGroupCode: 'sub-urltest-out',
+      deltaVsAutoMs: 80,
+    });
+  });
+
+  it('fetches getVpnStatus for VPN sections and tolerates errors', async () => {
+    vi.stubGlobal('uci', {
+      load: async () => undefined,
+      sections: () => [
+        {
+          '.name': 'awg',
+          '.type': 'section',
+          connection_type: 'vpn',
+          interface: 'awg0',
+        },
+      ],
+    });
+    vi.spyOn(NetShiftShellMethods, 'getClashApiProxies').mockResolvedValue({
+      success: true,
+      data: {
+        proxies: proxies({
+          'awg-out': { type: 'Direct', name: 'awg-out' },
+        }),
+      },
+    } as Awaited<ReturnType<typeof NetShiftShellMethods.getClashApiProxies>>);
+    vi.spyOn(NetShiftShellMethods, 'getGeoipFlags').mockResolvedValue({
+      success: true,
+      data: {},
+    } as Awaited<ReturnType<typeof NetShiftShellMethods.getGeoipFlags>>);
+    const vpnSpy = vi
+      .spyOn(NetShiftShellMethods, 'getVpnStatus')
+      .mockResolvedValue({
+        success: true,
+        data: {
+          awg: {
+            interface: 'awg0',
+            up: true,
+            operstate: 'unknown',
+            rx_bytes: 1024,
+            tx_bytes: 2048,
+            proto: 'amneziawg',
+            endpoint: '1.2.3.4:51820',
+            latest_handshake: 1790000000,
+          },
+        },
+      });
+
+    const { data } = await getDashboardSections();
+
+    expect(vpnSpy).toHaveBeenCalledTimes(1);
+    expect(data[0].vpnStatus?.proto).toBe('amneziawg');
+    expect(data[0].vpnStatus?.up).toBe(true);
+
+    vpnSpy.mockRejectedValueOnce(new Error('rpc unavailable'));
+    const fallback = await getDashboardSections();
+    expect(fallback.success).toBe(true);
+    expect(fallback.data[0].vpnStatus).toBeUndefined();
+  });
+});
