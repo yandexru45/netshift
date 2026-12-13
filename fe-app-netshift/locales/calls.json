@@ -888,8 +888,7 @@
     "call": "Clearing subscription cache timed out",
     "key": "Clearing subscription cache timed out",
     "places": [
-      "src/netshift/methods/shell/index.ts:435",
-      "src/netshift/methods/shell/index.ts:613"
+      "src/netshift/methods/shell/index.ts:604"
     ]
   },
   {
@@ -2174,7 +2173,7 @@
     "call": "Failed to clear subscription cache",
     "key": "Failed to clear subscription cache",
     "places": [
-      "src/netshift/methods/shell/index.ts:589",
+      "src/netshift/methods/shell/index.ts:580",
       "src/netshift/tabs/diagnostic/initController.ts:275",
       "src/netshift/tabs/diagnostic/initController.ts:279"
     ]
@@ -2214,15 +2213,14 @@
     "call": "Failed to read NaiveProxy action status",
     "key": "Failed to read NaiveProxy action status",
     "places": [
-      "src/netshift/methods/shell/index.ts:553"
+      "src/netshift/methods/shell/index.ts:544"
     ]
   },
   {
     "call": "Failed to read subscription cache status",
     "key": "Failed to read subscription cache status",
     "places": [
-      "src/netshift/methods/shell/index.ts:434",
-      "src/netshift/methods/shell/index.ts:612"
+      "src/netshift/methods/shell/index.ts:603"
     ]
   },
   {
@@ -3631,7 +3629,7 @@
     "call": "NaiveProxy action timed out",
     "key": "NaiveProxy action timed out",
     "places": [
-      "src/netshift/methods/shell/index.ts:554"
+      "src/netshift/methods/shell/index.ts:545"
     ]
   },
   {
@@ -3702,7 +3700,7 @@
     "call": "NetShift self-update timed out",
     "key": "NetShift self-update timed out",
     "places": [
-      "src/netshift/methods/shell/index.ts:707"
+      "src/netshift/methods/shell/index.ts:698"
     ]
   },
   {
@@ -4965,8 +4963,8 @@
     "call": "Self-update failed",
     "key": "Self-update failed",
     "places": [
-      "src/netshift/methods/shell/index.ts:673",
-      "src/netshift/methods/shell/index.ts:706"
+      "src/netshift/methods/shell/index.ts:664",
+      "src/netshift/methods/shell/index.ts:697"
     ]
   },
   {

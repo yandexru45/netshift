@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: NETSHIFT\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-13 12:52+0300\n"
-"PO-Revision-Date: 2026-12-13 12:52+0300\n"
+"POT-Creation-Date: 2026-12-13 13:16+0300\n"
+"PO-Revision-Date: 2026-12-13 13:16+0300\n"
 "Last-Translator: review <review@local>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -532,8 +532,7 @@ msgstr ""
 msgid "Clearing subscription cache and re-downloading… this may take a minute"
 msgstr ""
 
-#: src/netshift/methods/shell/index.ts:435
-#: src/netshift/methods/shell/index.ts:613
+#: src/netshift/methods/shell/index.ts:604
 msgid "Clearing subscription cache timed out"
 msgstr ""
 
@@ -1284,7 +1283,7 @@ msgstr ""
 msgid "Fail-closed kill switch: while NetShift is not intercepting traffic — service restart or sing-box crash/recovery — traffic bound for proxied destinations is blocked instead of leaking straight to the internet, and DNS is not handed back to the direct resolvers, so proxied domains wait too. Boot before NetShift's first start is not covered."
 msgstr ""
 
-#: src/netshift/methods/shell/index.ts:589
+#: src/netshift/methods/shell/index.ts:580
 #: src/netshift/tabs/diagnostic/initController.ts:275
 #: src/netshift/tabs/diagnostic/initController.ts:279
 msgid "Failed to clear subscription cache"
@@ -1315,12 +1314,11 @@ msgstr ""
 msgid "Failed to execute!"
 msgstr ""
 
-#: src/netshift/methods/shell/index.ts:553
+#: src/netshift/methods/shell/index.ts:544
 msgid "Failed to read NaiveProxy action status"
 msgstr ""
 
-#: src/netshift/methods/shell/index.ts:434
-#: src/netshift/methods/shell/index.ts:612
+#: src/netshift/methods/shell/index.ts:603
 msgid "Failed to read subscription cache status"
 msgstr ""
 
@@ -2141,7 +2139,7 @@ msgstr ""
 msgid "Must be a number in the range of 50 - 1000"
 msgstr ""
 
-#: src/netshift/methods/shell/index.ts:554
+#: src/netshift/methods/shell/index.ts:545
 msgid "NaiveProxy action timed out"
 msgstr ""
 
@@ -2182,7 +2180,7 @@ msgstr ""
 msgid "NetShift is not set up yet"
 msgstr ""
 
-#: src/netshift/methods/shell/index.ts:707
+#: src/netshift/methods/shell/index.ts:698
 msgid "NetShift self-update timed out"
 msgstr ""
 
@@ -2920,8 +2918,8 @@ msgstr ""
 msgid "Selector Proxy Links (one per line)"
 msgstr ""
 
-#: src/netshift/methods/shell/index.ts:673
-#: src/netshift/methods/shell/index.ts:706
+#: src/netshift/methods/shell/index.ts:664
+#: src/netshift/methods/shell/index.ts:697
 msgid "Self-update failed"
 msgstr ""
 
