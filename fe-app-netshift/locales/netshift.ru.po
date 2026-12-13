@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: NETSHIFT\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-13 14:07+0300\n"
-"PO-Revision-Date: 2026-12-13 14:07+0300\n"
+"POT-Creation-Date: 2026-12-13 15:01+0300\n"
+"PO-Revision-Date: 2026-12-13 15:01+0300\n"
 "Last-Translator: review\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -376,6 +376,9 @@ msgstr "CIDR должен быть между 0 и 32"
 
 msgid "Clash dashboard downloaded and served by sing-box."
 msgstr "Панель управления Clash, загружаемая и обслуживаемая sing-box."
+
+msgid "Clash Web UI is disabled in Settings. Enable it and save & apply to open the Web UI."
+msgstr "Веб-интерфейс Clash отключён в настройках. Включите его и нажмите «Сохранить и применить», чтобы открыть Web UI."
 
 msgid "Clear subscription cache"
 msgstr "Очистить кеш подписок"
@@ -931,6 +934,9 @@ msgstr "Не удалось запустить проверку"
 
 msgid "Failed to start the task"
 msgstr "Не удалось запустить задачу"
+
+msgid "Failed to stop the check"
+msgstr "Не удалось остановить проверку"
 
 msgid "Failed to update subscription"
 msgstr "Не удалось обновить подписку"
@@ -1556,6 +1562,9 @@ msgstr "нет адреса"
 msgid "no answer"
 msgstr "нет ответа"
 
+msgid "no answer: the server did not respond"
+msgstr "нет ответа: сервер не отвечает"
+
 msgid "no answer: the server does not accept TCP connections"
 msgstr "нет ответа: сервер не принимает TCP-соединения"
 
@@ -2072,6 +2081,9 @@ msgstr "Передаётся панели как X-Ver-OS, например 14 �
 msgid "Server"
 msgstr "Сервер"
 
+msgid "Server check cancelled"
+msgstr "Проверка серверов отменена"
+
 msgid "Server check finished"
 msgstr "Проверка серверов завершена"
 
@@ -2194,6 +2206,9 @@ msgstr "запущено вручную"
 
 msgid "Static"
 msgstr "Статический"
+
+msgid "Stop"
+msgstr "Остановить"
 
 msgid "Stop NetShift"
 msgstr "Остановить NetShift"
@@ -2401,6 +2416,9 @@ msgstr "Секция ещё не сохранена: сначала сохран
 
 msgid "The server did not accept a TCP connection; check the server address, port, and firewall."
 msgstr "Сервер не принял TCP-подключение; проверьте адрес сервера, порт и межсетевой экран."
+
+msgid "The server did not respond over UDP/QUIC; check the server address, port, and firewall."
+msgstr "Сервер не ответил по UDP/QUIC; проверьте адрес сервера, порт и межсетевой экран."
 
 msgid "The server must be an IP address, optionally with #port"
 msgstr "Сервер должен быть IP-адресом, при необходимости с #портом"

@@ -102,9 +102,10 @@ async function fetchSubscriptionInfo() {
 
 async function connectToClashSockets() {
   const clashApiSecret = await getClashApiSecret();
+  const encodedSecret = encodeURIComponent(clashApiSecret);
 
   socket.subscribe(
-    `${getClashWsUrl()}/traffic?token=${clashApiSecret}`,
+    `${getClashWsUrl()}/traffic?token=${encodedSecret}`,
     (msg) => {
       const parsedMsg = JSON.parse(msg);
 
@@ -133,7 +134,7 @@ async function connectToClashSockets() {
   );
 
   socket.subscribe(
-    `${getClashWsUrl()}/connections?token=${clashApiSecret}`,
+    `${getClashWsUrl()}/connections?token=${encodedSecret}`,
     (msg) => {
       const parsedMsg = JSON.parse(msg);
 
@@ -229,23 +230,58 @@ async function handleTestSectionLatency(section: NetShift.OutboundGroup) {
   }));
 
   try {
-    await runWithConcurrency(probe, LATENCY_PROBE_CONCURRENCY, async (code) => {
-      // A failed or timed-out probe shows N/A, like sing-box, which drops
-      // the server's history on a failed test.
-      const latency = await NetShiftShellMethods.getClashApiProxyLatency(
-        code,
-        section.sectionName,
-      )
-        .then((response) => (response.success && response.data?.delay) || 0)
-        .catch(() => 0);
+    if (probe.length > 0) {
+      await runWithConcurrency(
+        probe,
+        LATENCY_PROBE_CONCURRENCY,
+        async (code) => {
+          // A failed or timed-out probe shows N/A, like sing-box, which drops
+          // the server's history on a failed test.
+          const latency = await NetShiftShellMethods.getClashApiProxyLatency(
+            code,
+            section.sectionName,
+          )
+            .then((response) => (response.success && response.data?.delay) || 0)
+            .catch(() => 0);
 
-      updateSectionsWidget((widget) => ({
-        data: setOutboundLatency(widget.data, code, latency),
-        latencyPendingOutbounds: widget.latencyPendingOutbounds.filter(
-          (item) => item !== code,
-        ),
-      }));
-    });
+          updateSectionsWidget((widget) => ({
+            data: setOutboundLatency(widget.data, code, latency),
+            latencyPendingOutbounds: widget.latencyPendingOutbounds.filter(
+              (item) => item !== code,
+            ),
+          }));
+        },
+      );
+    } else if (groups.length > 0) {
+      await runWithConcurrency(
+        groups,
+        LATENCY_PROBE_CONCURRENCY,
+        async (groupCode) => {
+          const delays = await NetShiftShellMethods.getClashApiGroupLatency(
+            groupCode,
+            section.sectionName,
+          )
+            .then((response) =>
+              response.success && response.data ? response.data : null,
+            )
+            .catch(() => null);
+
+          const positive = delays
+            ? Object.values(delays).filter(
+                (ms): ms is number => typeof ms === 'number' && ms > 0,
+              )
+            : [];
+          const latency = positive.length > 0 ? Math.min(...positive) : 0;
+
+          updateSectionsWidget((widget) => ({
+            data: setOutboundLatency(widget.data, groupCode, latency),
+            latencyPendingOutbounds: widget.latencyPendingOutbounds.filter(
+              (item) => item !== groupCode,
+            ),
+          }));
+        },
+      );
+    }
 
     // "Fastest" cards and the selection come from Clash API.
     await fetchDashboardSections();
@@ -411,6 +447,7 @@ function renderServerCheckWidget() {
         !sectionsWidget.notConfigured &&
         Object.keys(sectionNames).length > 0,
       starting: store.get().serverCheck.starting,
+      stopping: store.get().serverCheck.stopping,
       running:
         store.get().serverCheck.report?.running === true &&
         store.get().serverCheck.polling,
@@ -418,6 +455,7 @@ function renderServerCheckWidget() {
       report: store.get().serverCheck.report,
       sectionNames,
       onStart: handleStartServerCheck,
+      onStop: handleStopServerCheck,
     }),
   );
 }
@@ -546,6 +584,60 @@ async function handleStartServerCheck() {
   } finally {
     store.set({
       serverCheck: { ...store.get().serverCheck, starting: false },
+    });
+    renderServerCheckWidget();
+  }
+}
+
+async function handleStopServerCheck() {
+  const state = store.get().serverCheck;
+
+  if (!canWriteNetshift() || state.stopping || !state.report?.running) {
+    return;
+  }
+
+  store.set({
+    serverCheck: { ...state, stopping: true },
+  });
+  renderServerCheckWidget();
+
+  try {
+    const response = await NetShiftShellMethods.checkServersStop();
+    const report =
+      response.success && isServersCheckReport(response.data)
+        ? response.data
+        : null;
+
+    if (report) {
+      serverCheckPollToken += 1;
+      if (serverCheckPollTimer !== null) {
+        clearTimeout(serverCheckPollTimer);
+        serverCheckPollTimer = null;
+      }
+      if (serverCheckPollResolve !== null) {
+        serverCheckPollResolve();
+        serverCheckPollResolve = null;
+      }
+      store.set({
+        serverCheck: {
+          ...store.get().serverCheck,
+          polling: false,
+          report,
+        },
+      });
+      const message = formatServerCheckMessage(report.message_code);
+      if (message) {
+        showToast(message, 'info');
+      }
+    } else {
+      showToast(_('Failed to stop the check'), 'error');
+    }
+  } catch (e) {
+    logger.error('[DASHBOARD]', 'handleStopServerCheck: failed', e);
+    showToast(_('Failed to stop the check'), 'error');
+  } finally {
+    store.set({
+      serverCheck: { ...store.get().serverCheck, stopping: false },
     });
     renderServerCheckWidget();
   }

@@ -94,18 +94,20 @@ failover_var_set() {
 }
 
 # The servers to probe for the group $1 in the running sing-box, the one in use first:
-# one per line. Groups inside the group (country groups) are opened one level. For
-# something that is not a group, the tag itself.
+# one per line. Nested groups (e.g. Fastest -> country/prefix group -> leaf) are
+# opened recursively with a cycle guard. For something that is not a group, the tag itself.
 failover_probe_candidates() {
     printf '%s' "$FAILOVER_PROXIES_JSON" | jq -r --arg tag "$1" '
         .proxies as $p
         | def isgroup: (($p[.].type // "") as $t | ["Selector", "URLTest", "Fallback", "LoadBalance"] | index($t)) != null;
         def inside: [($p[.].now // "")] + ($p[.].all // []) | map(select(. != ""));
-        (if ($tag | isgroup) then
-            ($tag | inside)
-            | map(if isgroup then (inside | map(select(isgroup | not))) else [.] end)
-            | flatten
-        else [$tag] end)
+        def expand($seen):
+            if ($seen[.] // false) then []
+            elif (isgroup | not) then [.]
+            else ($seen + {(.): true}) as $next
+                 | [inside[] | expand($next)[]]
+            end;
+        ($tag | expand({}))
         | reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end)
         | .[]' 2> /dev/null
 }

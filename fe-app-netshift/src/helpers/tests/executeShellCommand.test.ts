@@ -53,6 +53,10 @@ describe('executeShellCommand', () => {
       command: '/usr/bin/netshift',
       args: ['clash_api', 'upgrade_ui'],
     });
+    await executeShellCommand({
+      command: '/usr/bin/netshift',
+      args: ['clash_api', 'get_group_latency', '⚡ Fastest', '5000', 'main'],
+    });
     expect(exec).toHaveBeenNthCalledWith(1, '/usr/bin/netshift-read', [
       'get_status',
     ]);
@@ -76,6 +80,13 @@ describe('executeShellCommand', () => {
     expect(exec).toHaveBeenNthCalledWith(6, '/usr/bin/netshift', [
       'clash_api',
       'upgrade_ui',
+    ]);
+    expect(exec).toHaveBeenNthCalledWith(7, '/usr/bin/netshift-read', [
+      'clash_api',
+      'get_group_latency',
+      '⚡ Fastest',
+      '5000',
+      'main',
     ]);
   });
 

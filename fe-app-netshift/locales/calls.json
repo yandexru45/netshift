@@ -97,28 +97,28 @@
     "call": "✔ Enabled",
     "key": "✔ Enabled",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:813"
+      "src/netshift/tabs/dashboard/initController.ts:905"
     ]
   },
   {
     "call": "✔ Running",
     "key": "✔ Running",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:824"
+      "src/netshift/tabs/dashboard/initController.ts:916"
     ]
   },
   {
     "call": "✘ Disabled",
     "key": "✘ Disabled",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:814"
+      "src/netshift/tabs/dashboard/initController.ts:906"
     ]
   },
   {
     "call": "✘ Stopped",
     "key": "✘ Stopped",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:825"
+      "src/netshift/tabs/dashboard/initController.ts:917"
     ]
   },
   {
@@ -139,7 +139,7 @@
     "call": "A dead server was left",
     "key": "A dead server was left",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:1036"
+      "src/netshift/tabs/dashboard/initController.ts:1128"
     ]
   },
   {
@@ -160,7 +160,7 @@
     "call": "A newer version is available",
     "key": "A newer version is available",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:968"
+      "src/netshift/tabs/dashboard/initController.ts:1060"
     ]
   },
   {
@@ -195,7 +195,7 @@
     "call": "A server check is already running",
     "key": "A server check is already running",
     "places": [
-      "src/helpers/serverCheck.ts:122"
+      "src/helpers/serverCheck.ts:131"
     ]
   },
   {
@@ -209,7 +209,7 @@
     "call": "Active Connections",
     "key": "Active Connections",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:775"
+      "src/netshift/tabs/dashboard/initController.ts:867"
     ]
   },
   {
@@ -322,8 +322,8 @@
     "call": "Age",
     "key": "Age",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:88",
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:153"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:92",
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:167"
     ]
   },
   {
@@ -337,7 +337,7 @@
     "call": "All subscriptions updated",
     "key": "All subscriptions updated",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:332"
+      "src/netshift/tabs/dashboard/initController.ts:368"
     ]
   },
   {
@@ -577,7 +577,7 @@
     "call": "blocked by the provider: TCP connects, the traffic does not get through",
     "key": "blocked by the provider: TCP connects, the traffic does not get through",
     "places": [
-      "src/helpers/serverCheck.ts:34"
+      "src/helpers/serverCheck.ts:37"
     ]
   },
   {
@@ -598,7 +598,7 @@
     "call": "Both ClientHello split and record fragmentation are already enabled; try \"Cure: mask with a whitelisted SNI\" (sing-box 1.14+).",
     "key": "Both ClientHello split and record fragmentation are already enabled; try \"Cure: mask with a whitelisted SNI\" (sing-box 1.14+).",
     "places": [
-      "src/helpers/serverCheck.ts:69"
+      "src/helpers/serverCheck.ts:74"
     ]
   },
   {
@@ -728,7 +728,7 @@
     "call": "Check all servers",
     "key": "Check all servers",
     "places": [
-      "src/netshift/tabs/dashboard/partials/renderServerCheck.ts:91"
+      "src/netshift/tabs/dashboard/partials/renderServerCheck.ts:104"
     ]
   },
   {
@@ -781,7 +781,7 @@
     "call": "Checking service status...",
     "key": "Checking service status...",
     "places": [
-      "src/netshift/tabs/webui/render.ts:354"
+      "src/netshift/tabs/webui/render.ts:366"
     ]
   },
   {
@@ -809,7 +809,7 @@
     "call": "Checking… %s/%s",
     "key": "Checking… %s/%s",
     "places": [
-      "src/netshift/tabs/dashboard/partials/renderServerCheck.ts:90"
+      "src/netshift/tabs/dashboard/partials/renderServerCheck.ts:103"
     ]
   },
   {
@@ -864,6 +864,13 @@
     ]
   },
   {
+    "call": "Clash Web UI is disabled in Settings. Enable it and save & apply to open the Web UI.",
+    "key": "Clash Web UI is disabled in Settings. Enable it and save & apply to open the Web UI.",
+    "places": [
+      "src/netshift/tabs/webui/render.ts:395"
+    ]
+  },
+  {
     "call": "Clear subscription cache",
     "key": "Clear subscription cache",
     "places": [
@@ -895,7 +902,7 @@
     "call": "ClientHello split and record fragmentation did not help in the live trial; try \"Cure: mask with a whitelisted SNI\" (sing-box 1.14+).",
     "key": "ClientHello split and record fragmentation did not help in the live trial; try \"Cure: mask with a whitelisted SNI\" (sing-box 1.14+).",
     "places": [
-      "src/helpers/serverCheck.ts:61"
+      "src/helpers/serverCheck.ts:66"
     ]
   },
   {
@@ -903,21 +910,21 @@
     "key": "Close",
     "places": [
       "src/partials/modal/renderModal.ts:26",
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:93"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:101"
     ]
   },
   {
     "call": "Close all",
     "key": "Close all",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:142"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:154"
     ]
   },
   {
     "call": "Close all connections? Active downloads and calls will be interrupted.",
     "key": "Close all connections? Active downloads and calls will be interrupted.",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:58"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:62"
     ]
   },
   {
@@ -1050,7 +1057,7 @@
     "call": "Connections",
     "key": "Connections",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:74",
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:78",
       "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/netshift.js:195"
     ]
   },
@@ -1080,7 +1087,7 @@
     "call": "Core switch failed",
     "key": "Core switch failed",
     "places": [
-      "src/netshift/methods/shell/index.ts:392",
+      "src/netshift/methods/shell/index.ts:411",
       "src/netshift/methods/shell/pollSingBoxComponentAction.ts:93"
     ]
   },
@@ -1251,8 +1258,8 @@
     "call": "Destination",
     "key": "Destination",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:79",
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:148"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:83",
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:162"
     ]
   },
   {
@@ -1645,8 +1652,8 @@
     "call": "Downlink",
     "key": "Downlink",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:709",
-      "src/netshift/tabs/dashboard/initController.ts:743"
+      "src/netshift/tabs/dashboard/initController.ts:801",
+      "src/netshift/tabs/dashboard/initController.ts:835"
     ]
   },
   {
@@ -1704,7 +1711,7 @@
     "call": "Downloading Web UI files...",
     "key": "Downloading Web UI files...",
     "places": [
-      "src/netshift/tabs/webui/render.ts:383"
+      "src/netshift/tabs/webui/render.ts:404"
     ]
   },
   {
@@ -2124,7 +2131,7 @@
     "call": "Exit fullscreen",
     "key": "Exit fullscreen",
     "places": [
-      "src/netshift/tabs/webui/render.ts:131"
+      "src/netshift/tabs/webui/render.ts:132"
     ]
   },
   {
@@ -2159,7 +2166,7 @@
     "call": "Failed to clear subscription cache",
     "key": "Failed to clear subscription cache",
     "places": [
-      "src/netshift/methods/shell/index.ts:552",
+      "src/netshift/methods/shell/index.ts:571",
       "src/netshift/tabs/diagnostic/initController.ts:355",
       "src/netshift/tabs/diagnostic/initController.ts:359"
     ]
@@ -2206,8 +2213,8 @@
     "call": "Failed to start the check",
     "key": "Failed to start the check",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:541",
-      "src/netshift/tabs/dashboard/initController.ts:545"
+      "src/netshift/tabs/dashboard/initController.ts:579",
+      "src/netshift/tabs/dashboard/initController.ts:583"
     ]
   },
   {
@@ -2218,11 +2225,19 @@
     ]
   },
   {
+    "call": "Failed to stop the check",
+    "key": "Failed to stop the check",
+    "places": [
+      "src/netshift/tabs/dashboard/initController.ts:633",
+      "src/netshift/tabs/dashboard/initController.ts:637"
+    ]
+  },
+  {
     "call": "Failed to update subscription",
     "key": "Failed to update subscription",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:313",
-      "src/netshift/tabs/dashboard/initController.ts:319",
+      "src/netshift/tabs/dashboard/initController.ts:349",
+      "src/netshift/tabs/dashboard/initController.ts:355",
       "src/netshift/tabs/dashboard/partials/renderSections.ts:196"
     ]
   },
@@ -2230,15 +2245,15 @@
     "call": "Failed to update subscriptions",
     "key": "Failed to update subscriptions",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:340",
-      "src/netshift/tabs/dashboard/initController.ts:346"
+      "src/netshift/tabs/dashboard/initController.ts:376",
+      "src/netshift/tabs/dashboard/initController.ts:382"
     ]
   },
   {
     "call": "Failed to update Web UI",
     "key": "Failed to update Web UI",
     "places": [
-      "src/netshift/tabs/webui/render.ts:177"
+      "src/netshift/tabs/webui/render.ts:178"
     ]
   },
   {
@@ -2393,8 +2408,8 @@
     "call": "Fullscreen",
     "key": "Fullscreen",
     "places": [
-      "src/netshift/tabs/webui/render.ts:122",
-      "src/netshift/tabs/webui/render.ts:131"
+      "src/netshift/tabs/webui/render.ts:123",
+      "src/netshift/tabs/webui/render.ts:132"
     ]
   },
   {
@@ -3336,14 +3351,14 @@
     "call": "Live trial confirmed: enable \"Cure: rewrite the TLS greeting into small records\".",
     "key": "Live trial confirmed: enable \"Cure: rewrite the TLS greeting into small records\".",
     "places": [
-      "src/helpers/serverCheck.ts:49"
+      "src/helpers/serverCheck.ts:54"
     ]
   },
   {
     "call": "Live trial confirmed: enable \"Cure: split the TLS greeting into TCP segments\".",
     "key": "Live trial confirmed: enable \"Cure: split the TLS greeting into TCP segments\".",
     "places": [
-      "src/helpers/serverCheck.ts:53"
+      "src/helpers/serverCheck.ts:58"
     ]
   },
   {
@@ -3378,7 +3393,7 @@
     "call": "LuCI is open over HTTPS, so your browser blocks embedding the HTTP Web UI (:9090). Open it in a new tab instead.",
     "key": "LuCI is open over HTTPS, so your browser blocks embedding the HTTP Web UI (:9090). Open it in a new tab instead.",
     "places": [
-      "src/netshift/tabs/webui/render.ts:336"
+      "src/netshift/tabs/webui/render.ts:348"
     ]
   },
   {
@@ -3471,7 +3486,7 @@
     "call": "Memory Usage",
     "key": "Memory Usage",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:779"
+      "src/netshift/tabs/dashboard/initController.ts:871"
     ]
   },
   {
@@ -3614,15 +3629,15 @@
     "call": "Neither ClientHello split nor record fragmentation helped in the live trial.",
     "key": "Neither ClientHello split nor record fragmentation helped in the live trial.",
     "places": [
-      "src/helpers/serverCheck.ts:57"
+      "src/helpers/serverCheck.ts:62"
     ]
   },
   {
     "call": "NetShift",
     "key": "NetShift",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:811",
-      "src/netshift/tabs/dashboard/initController.ts:962"
+      "src/netshift/tabs/dashboard/initController.ts:903",
+      "src/netshift/tabs/dashboard/initController.ts:1054"
     ]
   },
   {
@@ -3712,10 +3727,17 @@
     ]
   },
   {
+    "call": "no answer: the server did not respond",
+    "key": "no answer: the server did not respond",
+    "places": [
+      "src/helpers/serverCheck.ts:42"
+    ]
+  },
+  {
     "call": "no answer: the server does not accept TCP connections",
     "key": "no answer: the server does not accept TCP connections",
     "places": [
-      "src/helpers/serverCheck.ts:38"
+      "src/helpers/serverCheck.ts:43"
     ]
   },
   {
@@ -3750,7 +3772,7 @@
     "call": "No proxy sections to check",
     "key": "No proxy sections to check",
     "places": [
-      "src/helpers/serverCheck.ts:124"
+      "src/helpers/serverCheck.ts:133"
     ]
   },
   {
@@ -3766,7 +3788,7 @@
     "call": "No server check has run yet",
     "key": "No server check has run yet",
     "places": [
-      "src/helpers/serverCheck.ts:118"
+      "src/helpers/serverCheck.ts:127"
     ]
   },
   {
@@ -3997,8 +4019,8 @@
     "call": "Open in new tab",
     "key": "Open in new tab",
     "places": [
-      "src/netshift/tabs/webui/render.ts:216",
-      "src/netshift/tabs/webui/render.ts:347"
+      "src/netshift/tabs/webui/render.ts:217",
+      "src/netshift/tabs/webui/render.ts:359"
     ]
   },
   {
@@ -4246,8 +4268,8 @@
     "call": "Protocol",
     "key": "Protocol",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:80",
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:149"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:84",
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:163"
     ]
   },
   {
@@ -4422,7 +4444,7 @@
     "call": "Reload",
     "key": "Reload",
     "places": [
-      "src/netshift/tabs/webui/render.ts:112"
+      "src/netshift/tabs/webui/render.ts:113"
     ]
   },
   {
@@ -4521,8 +4543,8 @@
     "call": "Retry",
     "key": "Retry",
     "places": [
-      "src/netshift/tabs/webui/render.ts:372",
-      "src/netshift/tabs/webui/render.ts:408"
+      "src/netshift/tabs/webui/render.ts:384",
+      "src/netshift/tabs/webui/render.ts:429"
     ]
   },
   {
@@ -4543,8 +4565,8 @@
     "call": "Route",
     "key": "Route",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:82",
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:151",
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:86",
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:165",
       "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/settings.js:313",
       "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/settings.js:492"
     ]
@@ -4899,7 +4921,7 @@
     "call": "Self-update failed",
     "key": "Self-update failed",
     "places": [
-      "src/netshift/methods/shell/index.ts:627"
+      "src/netshift/methods/shell/index.ts:646"
     ]
   },
   {
@@ -4953,17 +4975,24 @@
     ]
   },
   {
+    "call": "Server check cancelled",
+    "key": "Server check cancelled",
+    "places": [
+      "src/helpers/serverCheck.ts:137"
+    ]
+  },
+  {
     "call": "Server check finished",
     "key": "Server check finished",
     "places": [
-      "src/helpers/serverCheck.ts:126"
+      "src/helpers/serverCheck.ts:135"
     ]
   },
   {
     "call": "Server check started",
     "key": "Server check started",
     "places": [
-      "src/helpers/serverCheck.ts:120"
+      "src/helpers/serverCheck.ts:129"
     ]
   },
   {
@@ -4977,7 +5006,7 @@
     "call": "Servers",
     "key": "Servers",
     "places": [
-      "src/netshift/tabs/dashboard/partials/renderServerCheck.ts:86"
+      "src/netshift/tabs/dashboard/partials/renderServerCheck.ts:99"
     ]
   },
   {
@@ -4991,7 +5020,7 @@
     "call": "Services info",
     "key": "Services info",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:808"
+      "src/netshift/tabs/dashboard/initController.ts:900"
     ]
   },
   {
@@ -5050,8 +5079,8 @@
     "call": "Sing-box",
     "key": "Sing-box",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:822",
-      "src/netshift/tabs/dashboard/initController.ts:963",
+      "src/netshift/tabs/dashboard/initController.ts:914",
+      "src/netshift/tabs/dashboard/initController.ts:1055",
       "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:561"
     ]
   },
@@ -5080,7 +5109,7 @@
     "call": "sing-box is not running. Start the service to open the Web UI.",
     "key": "sing-box is not running. Start the service to open the Web UI.",
     "places": [
-      "src/netshift/tabs/webui/render.ts:362"
+      "src/netshift/tabs/webui/render.ts:374"
     ]
   },
   {
@@ -5157,8 +5186,8 @@
     "call": "Source",
     "key": "Source",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:81",
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:150"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:85",
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:164"
     ]
   },
   {
@@ -5247,6 +5276,13 @@
     ]
   },
   {
+    "call": "Stop",
+    "key": "Stop",
+    "places": [
+      "src/netshift/tabs/dashboard/partials/renderServerCheck.ts:113"
+    ]
+  },
+  {
     "call": "Stop NetShift",
     "key": "Stop NetShift",
     "places": [
@@ -5257,7 +5293,7 @@
     "call": "stopped answering, the automatic choice is on again",
     "key": "stopped answering, the automatic choice is on again",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:1041"
+      "src/netshift/tabs/dashboard/initController.ts:1133"
     ]
   },
   {
@@ -5342,7 +5378,7 @@
     "call": "Subscription updated",
     "key": "Subscription updated",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:309"
+      "src/netshift/tabs/dashboard/initController.ts:345"
     ]
   },
   {
@@ -5405,7 +5441,7 @@
     "call": "System info",
     "key": "System info",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:772"
+      "src/netshift/tabs/dashboard/initController.ts:864"
     ]
   },
   {
@@ -5531,14 +5567,14 @@
     "call": "The check did not finish (its worker is gone)",
     "key": "The check did not finish (its worker is gone)",
     "places": [
-      "src/helpers/serverCheck.ts:128"
+      "src/helpers/serverCheck.ts:139"
     ]
   },
   {
     "call": "the check did not finish in time",
     "key": "the check did not finish in time",
     "places": [
-      "src/helpers/serverCheck.ts:40"
+      "src/helpers/serverCheck.ts:45"
     ]
   },
   {
@@ -5559,14 +5595,14 @@
     "call": "The connection list is not available: is the service running?",
     "key": "The connection list is not available: is the service running?",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:73"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:77"
     ]
   },
   {
     "call": "The connections the router is carrying right now. A closed connection is opened again by the application if it still needs it.",
     "key": "The connections the router is carrying right now. A closed connection is opened again by the application if it still needs it.",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:133"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:143"
     ]
   },
   {
@@ -5631,7 +5667,7 @@
     "call": "The live cure trial could not run; try enabling ClientHello cures manually.",
     "key": "The live cure trial could not run; try enabling ClientHello cures manually.",
     "places": [
-      "src/helpers/serverCheck.ts:65"
+      "src/helpers/serverCheck.ts:70"
     ]
   },
   {
@@ -5710,7 +5746,7 @@
     "call": "The section check exceeded its time budget.",
     "key": "The section check exceeded its time budget.",
     "places": [
-      "src/helpers/serverCheck.ts:93"
+      "src/helpers/serverCheck.ts:102"
     ]
   },
   {
@@ -5738,7 +5774,14 @@
     "call": "The server did not accept a TCP connection; check the server address, port, and firewall.",
     "key": "The server did not accept a TCP connection; check the server address, port, and firewall.",
     "places": [
-      "src/helpers/serverCheck.ts:89"
+      "src/helpers/serverCheck.ts:94"
+    ]
+  },
+  {
+    "call": "The server did not respond over UDP/QUIC; check the server address, port, and firewall.",
+    "key": "The server did not respond over UDP/QUIC; check the server address, port, and firewall.",
+    "places": [
+      "src/helpers/serverCheck.ts:98"
     ]
   },
   {
@@ -5891,7 +5934,7 @@
     "call": "This outbound does not use TLS (or uses QUIC), so ClientHello cures do not apply.",
     "key": "This outbound does not use TLS (or uses QUIC), so ClientHello cures do not apply.",
     "places": [
-      "src/helpers/serverCheck.ts:73"
+      "src/helpers/serverCheck.ts:78"
     ]
   },
   {
@@ -5976,11 +6019,11 @@
     "call": "Traffic",
     "key": "Traffic",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:706",
+      "src/netshift/tabs/dashboard/initController.ts:798",
       "src/netshift/tabs/dashboard/partials/renderSections.ts:180",
       "src/netshift/tabs/dashboard/partials/renderSections.ts:181",
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:85",
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:152"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:89",
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:166"
     ]
   },
   {
@@ -6008,7 +6051,7 @@
     "call": "Traffic Total",
     "key": "Traffic Total",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:736"
+      "src/netshift/tabs/dashboard/initController.ts:828"
     ]
   },
   {
@@ -6022,21 +6065,21 @@
     "call": "Try enabling \"Cure: rewrite the TLS greeting into small records\".",
     "key": "Try enabling \"Cure: rewrite the TLS greeting into small records\".",
     "places": [
-      "src/helpers/serverCheck.ts:77"
+      "src/helpers/serverCheck.ts:82"
     ]
   },
   {
     "call": "Try enabling \"Cure: split the TLS greeting into TCP segments\".",
     "key": "Try enabling \"Cure: split the TLS greeting into TCP segments\".",
     "places": [
-      "src/helpers/serverCheck.ts:81"
+      "src/helpers/serverCheck.ts:86"
     ]
   },
   {
     "call": "Try enabling ClientHello cures (\"Cure: split the TLS greeting\" or \"Cure: rewrite the TLS greeting into small records\").",
     "key": "Try enabling ClientHello cures (\"Cure: split the TLS greeting\" or \"Cure: rewrite the TLS greeting into small records\").",
     "places": [
-      "src/helpers/serverCheck.ts:85"
+      "src/helpers/serverCheck.ts:90"
     ]
   },
   {
@@ -6146,7 +6189,7 @@
     "call": "Update it in the Component Manager tab.",
     "key": "Update it in the Component Manager tab.",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:979"
+      "src/netshift/tabs/dashboard/initController.ts:1071"
     ]
   },
   {
@@ -6181,7 +6224,7 @@
     "call": "Update UI",
     "key": "Update UI",
     "places": [
-      "src/netshift/tabs/webui/render.ts:188"
+      "src/netshift/tabs/webui/render.ts:189"
     ]
   },
   {
@@ -6202,14 +6245,14 @@
     "call": "Updated: %s",
     "key": "Updated: %s",
     "places": [
-      "src/netshift/tabs/dashboard/partials/renderServerCheck.ts:139"
+      "src/netshift/tabs/dashboard/partials/renderServerCheck.ts:163"
     ]
   },
   {
     "call": "Updating all subscriptions… this may take a minute",
     "key": "Updating all subscriptions… this may take a minute",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:326"
+      "src/netshift/tabs/dashboard/initController.ts:362"
     ]
   },
   {
@@ -6223,8 +6266,8 @@
     "call": "Uplink",
     "key": "Uplink",
     "places": [
-      "src/netshift/tabs/dashboard/initController.ts:708",
-      "src/netshift/tabs/dashboard/initController.ts:739"
+      "src/netshift/tabs/dashboard/initController.ts:800",
+      "src/netshift/tabs/dashboard/initController.ts:831"
     ]
   },
   {
@@ -6540,8 +6583,8 @@
     "call": "Web UI",
     "key": "Web UI",
     "places": [
-      "src/netshift/tabs/webui/render.ts:164",
-      "src/netshift/tabs/webui/render.ts:178",
+      "src/netshift/tabs/webui/render.ts:165",
+      "src/netshift/tabs/webui/render.ts:179",
       "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/netshift.js:133",
       "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/settings.js:1367"
     ]
@@ -6550,7 +6593,7 @@
     "call": "Web UI files have not been downloaded yet. Check internet/proxy settings or Diagnostics logs, then retry or update the UI.",
     "key": "Web UI files have not been downloaded yet. Check internet/proxy settings or Diagnostics logs, then retry or update the UI.",
     "places": [
-      "src/netshift/tabs/webui/render.ts:417"
+      "src/netshift/tabs/webui/render.ts:438"
     ]
   },
   {
@@ -6564,7 +6607,7 @@
     "call": "Web UI updated successfully",
     "key": "Web UI updated successfully",
     "places": [
-      "src/netshift/tabs/webui/render.ts:165"
+      "src/netshift/tabs/webui/render.ts:166"
     ]
   },
   {
@@ -6669,7 +6712,7 @@
     "call": "works (%s ms)",
     "key": "works (%s ms)",
     "places": [
-      "src/helpers/serverCheck.ts:32"
+      "src/helpers/serverCheck.ts:35"
     ]
   },
   {

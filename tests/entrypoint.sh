@@ -12321,7 +12321,7 @@ SBEOF
     _cs_check "works: delay answer gives works verdict + suggestion_code none" 'works:{"section":"main","outbound":"main-out","server":"5.6.7.8","port":8443,"delay_ms":5000,"tcp_ok":false,"verdict":"works","suggestion_code":"none"'
     _cs_check "IPv6 host is bracketed in http:// TCP probe (no telnet://)" 'v6-probe-url:http://[2001:db8::1]:8443'
     _cs_check "non-numeric delay is hardened to 0" 'bad-delay:{"section":"main","outbound":"main-out","server":"5.6.7.8","port":8443,"delay_ms":0,"tcp_ok":true,"verdict":"dpi_block"'
-    _cs_check "QUIC section gets no_tls_check_server" 'quic-dpi:{"section":"hy2sec","outbound":"hy2-out","server":"5.6.7.8","port":8443,"delay_ms":0,"tcp_ok":true,"verdict":"dpi_block","suggestion_code":"no_tls_check_server"'
+    _cs_check "QUIC section gets tcp_ok:null and udp_unreachable" 'quic-dpi:{"section":"hy2sec","outbound":"hy2-out","server":"5.6.7.8","port":8443,"delay_ms":0,"tcp_ok":null,"verdict":"no_answer","suggestion_code":"udp_unreachable"'
     _cs_check "no_answer: TCP connect fail gives tcp_unreachable" 'tcp-fail:{"section":"main","outbound":"main-out","server":"5.6.7.8","port":8443,"delay_ms":0,"tcp_ok":false,"verdict":"no_answer","suggestion_code":"tcp_unreachable"'
     _cs_check "unknown section returns error_code unknown_section" 'unknown-section:{"error_code":"unknown_section","section":"other"}'
     _cs_check "nested group resolves leaf outbound across country group" 'nested-group:{"section":"nestedsec","outbound":"de-leaf","server":"9.8.7.6","port":443,"delay_ms":120'
@@ -12359,15 +12359,23 @@ log() { :; }
 . "DRV_CONSTANTS"
 . "DRV_HELPERS"
 
-for fn in _check_servers_collect _check_servers_save check_servers_job_alive \
-    check_servers_start check_servers_report check_servers_worker; do
+for fn in _check_servers_collect _check_servers_section_leaves _check_servers_collect_targets \
+    _check_servers_with_lock _check_servers_save_unlocked _check_servers_save \
+    _check_servers_cleanup_trials _check_servers_job_alive_unlocked check_servers_job_alive \
+    _check_servers_start_locked check_servers_start check_servers_report \
+    _check_servers_stop_locked check_servers_stop _check_servers_append_result_locked \
+    _check_servers_worker_init_locked _check_servers_worker_done_locked check_servers_worker; do
     eval "$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "DRV_BIN")"
 done
 
 SERVER_CHECK_STATE_FILE="DRV_STATE"
+SERVER_CHECK_LOCK_FILE="DRV_LOCK"
 CASE_SECTIONS=""
+CASE_CFG="DRV_CFG"
 
 config_load() { :; }
+sing_box_pids() { :; }
+get_outbound_tag_by_section() { echo "$1-out"; }
 foreach_active_section() {
     local handler="$1" s
     for s in $CASE_SECTIONS; do
@@ -12378,6 +12386,7 @@ foreach_active_section() {
 config_get() {
     case "$3" in
     connection_type) eval "$1=\"proxy\"" ;;
+    config_path) eval "$1=\"\$CASE_CFG\"" ;;
     *) eval "$1=\"\${4:-}\"" ;;
     esac
     return 0
@@ -12420,17 +12429,38 @@ start-none)
     CASE_SECTIONS=""
     check_servers_start
     ;;
+stop-running)
+    printf '%s' '{"running":true,"started_at":1,"updated_at":1,"pid":99999999,"total":3,"done":1,"results":[],"message_code":"checking"}' > "$SERVER_CHECK_STATE_FILE"
+    check_servers_stop
+    ;;
+leaves-nested)
+    cat > "$CASE_CFG" << 'CFGEOF'
+{"outbounds":[
+  {"type":"selector","tag":"sub-out","outbounds":["fastest","g1"]},
+  {"type":"urltest","tag":"fastest","outbounds":["de","us"]},
+  {"type":"urltest","tag":"de","outbounds":["de1","de2"]},
+  {"type":"urltest","tag":"us","outbounds":["us1","de1"]},
+  {"type":"selector","tag":"g1","outbounds":["g1","de1"]},
+  {"type":"vless","tag":"de1","server":"1.1.1.1"},
+  {"type":"vless","tag":"de2","server":"1.1.1.2"},
+  {"type":"hysteria2","tag":"us1","server":"1.1.1.3"}
+]}
+CFGEOF
+    _check_servers_section_leaves "$CASE_CFG" sub | tr '\n' ','
+    ;;
 esac
 DRVEOF
-    sed -i "s|DRV_CONSTANTS|$lib/constants.sh|g;s|DRV_HELPERS|$lib/helpers.sh|g;s|DRV_BIN|$bin|g;s|DRV_STATE|$work/state.json|g" "$drv"
+    sed -i "s|DRV_CONSTANTS|$lib/constants.sh|g;s|DRV_HELPERS|$lib/helpers.sh|g;s|DRV_BIN|$bin|g;s|DRV_STATE|$work/state.json|g;s|DRV_LOCK|$work/check.lock|g;s|DRV_CFG|$work/cfg.json|g" "$drv"
 
-    local out_worker out_empty out_dead out_corrupt out_start_running out_start_none
+    local out_worker out_empty out_dead out_corrupt out_start_running out_start_none out_stop out_leaves
     out_worker="$(sh "$drv" worker)"
     out_empty="$(sh "$drv" report-empty)"
     out_dead="$(sh "$drv" report-dead)"
     out_corrupt="$(sh "$drv" report-corrupt)"
     out_start_running="$(sh "$drv" start-running)"
     out_start_none="$(sh "$drv" start-none)"
+    out_stop="$(sh "$drv" stop-running)"
+    out_leaves="$(sh "$drv" leaves-nested)"
 
     _scs() {
         if printf '%s\n' "$2" | grep -qF -- "$3"; then
@@ -12445,13 +12475,16 @@ DRVEOF
     _scs "works verdict lands in report" "$out_worker" '"section":"one","verdict":"works","delay_ms":50'
     _scs "dpi_block verdict lands in report" "$out_worker" '"section":"two","verdict":"dpi_block","tcp_ok":true'
     _scs "garbage check_server gets error_code no_result" "$out_worker" '"section":"bad","error_code":"no_result"'
-    _scs "report without state file returns idle" "$out_empty" '{"running":false,"total":0,"done":0,"results":[],"message_code":"idle"}'
+    _scs "report without state file returns idle" "$out_empty" '{"running":false,"cancelled":false,"total":0,"done":0,"results":[],"message_code":"idle"}'
     _scs "dead worker is purged to running:false" "$out_dead" '"running":false'
     _scs "dead worker purge sets message_code worker_gone" "$out_dead" '"message_code":"worker_gone"'
     _scs "corrupt state file fallback is valid JSON" "$out_corrupt" 'not-valid-json'
     _scs "start refuses a second job" "$out_start_running" '"started":false'
     _scs "start refusal sets message_code already_running" "$out_start_running" '"message_code":"already_running"'
-    _scs "start without proxy sections returns no_sections" "$out_start_none" '{"running":false,"started":false,"total":0,"done":0,"results":[],"message_code":"no_sections"}'
+    _scs "start without proxy sections returns no_sections" "$out_start_none" '{"running":false,"started":false,"cancelled":false,"total":0,"done":0,"results":[],"message_code":"no_sections"}'
+    _scs "stop marks cancelled:true and running:false" "$out_stop" '"cancelled":true'
+    _scs "stop sets message_code cancelled" "$out_stop" '"message_code":"cancelled"'
+    _scs "leaves-nested expands 3-level groups with dedup and cycle guard" "$out_leaves" 'de1,de2,us1,'
     rm -rf "$work"
 }
 
@@ -27981,7 +28014,7 @@ test_readonly_acl() {
     for list in READ_COMMANDS READ_CLASH_COMMANDS; do
         if cmp -s "$work/frontend-$list" "$work/wrapper-$list"; then pass "$list matches the RPC wrapper"; else fail "$list differs from the RPC wrapper"; fi
     done
-    if grep -Eq 'get_config_warnings|get_group_latency' "$work/frontend-READ_COMMANDS" "$work/frontend-READ_CLASH_COMMANDS" "$work/wrapper-READ_COMMANDS" "$work/wrapper-READ_CLASH_COMMANDS"; then
+    if grep -Eq 'get_config_warnings' "$work/frontend-READ_COMMANDS" "$work/frontend-READ_CLASH_COMMANDS" "$work/wrapper-READ_COMMANDS" "$work/wrapper-READ_CLASH_COMMANDS"; then
         fail "unused read-only commands are not exposed"
     else
         pass "unused read-only commands are not exposed"
@@ -28003,7 +28036,7 @@ test_readonly_acl() {
     chmod +x "$work/backend"
     out="$(PATH=/tmp/netshift-untrusted TMPDIR=/tmp/netshift-untrusted "$work/wrapper" get_status)"
     expect_line "$out" "read wrapper sanitizes PATH and TMPDIR" 'PATH=/usr/sbin:/usr/bin:/sbin:/bin TMPDIR=unset'
-    for args in 'stop' 'subscription_update' 'component_action_async subscription clear_cache' 'clash_api set_group_proxy a b' 'config_snapshot restore 1' 'get_status extra' 'get_lan_info extra' 'clash_api get_proxies extra' 'clash_api get_proxy_latency group timeout extra'; do
+    for args in 'stop' 'subscription_update' 'component_action_async subscription clear_cache' 'clash_api set_group_proxy a b' 'config_snapshot restore 1' 'get_status extra' 'get_lan_info extra' 'clash_api get_proxies extra' 'clash_api get_proxy_latency group timeout section extra' 'clash_api get_group_latency group timeout section extra'; do
         # Intentional splitting: each test case is a fixed argument vector.
         # shellcheck disable=SC2086
         if "$work/wrapper" $args > "$work/out" 2>&1; then rc=0; else rc=$?; fi
@@ -28232,6 +28265,159 @@ WIREOF
         fail "DNAT must not change direct ports in global proxy" "$chain"
     fi
     rm -f "$wired"
+    rm -rf "$work"
+}
+
+test_bugfix_0915_backend() {
+    header "Backend 0.9.15 bug fixes (#1, #3, #4, #14, #15)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local nread="/luci-app-netshift/root/usr/bin/netshift-read"
+    local work="/tmp/netshift-0915-$$"
+    mkdir -p "$work"
+
+    # 1. netshift-read: 5-arg get_proxy_latency + get_group_latency (#1, #3)
+    if [ -r "$nread" ]; then
+        local nread_mock="$work/netshift-read-test"
+        sed 's|exec /usr/bin/netshift.*|echo OK|' "$nread" > "$nread_mock"
+        chmod +x "$nread_mock"
+        if [ "$("$nread_mock" clash_api get_proxy_latency node1 5000 main 2>/dev/null)" = "OK" ]; then
+            pass "0.9.15 #1: netshift-read accepts 5-arg get_proxy_latency"
+        else
+            fail "0.9.15 #1: netshift-read rejected 5-arg get_proxy_latency"
+        fi
+        if ! "$nread_mock" clash_api get_proxy_latency node1 5000 main extra >/dev/null 2>&1; then
+            pass "0.9.15 #1: netshift-read rejects 6-arg get_proxy_latency"
+        else
+            fail "0.9.15 #1: netshift-read accepted 6-arg get_proxy_latency"
+        fi
+        if [ "$("$nread_mock" clash_api get_group_latency grp1 5000 main 2>/dev/null)" = "OK" ]; then
+            pass "0.9.15 #3: netshift-read accepts get_group_latency"
+        else
+            fail "0.9.15 #3: netshift-read rejected get_group_latency"
+        fi
+    else
+        skip "netshift-read not found"
+    fi
+
+    # 2. kill_switch: cache save, restore on empty netshift_subnets, warn when both empty (#4)
+    if command -v nft >/dev/null 2>&1 && [ -r "$lib/kill_switch.sh" ]; then
+        local ks_out
+        ks_out="$(
+            set +e
+            . "$lib/constants.sh"
+            . "$lib/helpers.sh"
+            . "$lib/nft.sh"
+            . "$lib/kill_switch.sh"
+            NFT_TABLE_NAME="ks0915_t_$$"
+            NFT_GUARD_TABLE_NAME="ks0915_g_$$"
+            TMP_SING_BOX_FOLDER="$work/sb"
+            KILL_SWITCH_CACHE_DIR="$work/ks-cache"
+            mkdir -p "$TMP_SING_BOX_FOLDER" "$KILL_SWITCH_CACHE_DIR"
+            log() { printf 'LOG:%s:%s\n' "${2:-info}" "$1"; }
+            config_get_bool() {
+                case "$2" in
+                    block_leaks) eval "$1=1" ;;
+                    *) eval "$1=0" ;;
+                esac
+            }
+            config_get() {
+                case "$2" in
+                    source_network_interfaces) eval "$1=br-lan" ;;
+                    *) eval "$1=''" ;;
+                esac
+            }
+            config_list_foreach() { :; }
+            foreach_active_section() { :; }
+            get_global_proxy_section() { :; }
+            netshift_ipv6_enabled() { return 1; }
+            kill_switch_enabled() { return 0; }
+
+            nft add table inet "$NFT_TABLE_NAME"
+            nft add set inet "$NFT_TABLE_NAME" "$NFT_COMMON_SET_NAME" '{ type ipv4_addr; flags interval; auto-merge; }'
+            nft add set inet "$NFT_TABLE_NAME" "$NFT_BYPASS_SET_NAME" '{ type ipv4_addr; flags interval; auto-merge; }'
+
+            # Case A: both empty -> warn
+            kill_switch_apply
+            echo "warn_empty=$(nft list set inet "$NFT_GUARD_TABLE_NAME" "$NFT_GUARD_SUBNET_SET_NAME" 2>/dev/null | grep -c '1.2.3.4' || true)"
+
+            # Case B: populate netshift_subnets -> save cache
+            nft add element inet "$NFT_TABLE_NAME" "$NFT_COMMON_SET_NAME" '{ 1.2.3.4/32 }'
+            kill_switch_apply
+            echo "cached_exists=$([ -s "$KILL_SWITCH_CACHE_DIR/guard-subnets.v4" ] && echo yes || echo no)"
+
+            # Case C: flush netshift_subnets -> restore from cache
+            nft flush set inet "$NFT_TABLE_NAME" "$NFT_COMMON_SET_NAME"
+            kill_switch_apply
+            echo "restored=$(nft list set inet "$NFT_GUARD_TABLE_NAME" "$NFT_GUARD_SUBNET_SET_NAME" 2>/dev/null | grep -c '1.2.3.4' || true)"
+
+            nft delete table inet "$NFT_TABLE_NAME" 2>/dev/null || true
+            nft delete table inet "$NFT_GUARD_TABLE_NAME" 2>/dev/null || true
+        )"
+        if printf '%s\n' "$ks_out" | grep -q 'LOG:warn:.*and cache are empty'; then
+            pass "0.9.15 #4: kill_switch warns when both netshift_subnets and cache are empty"
+        else
+            fail "0.9.15 #4: missing warning when netshift_subnets and cache are empty" "$ks_out"
+        fi
+        if printf '%s\n' "$ks_out" | grep -q '^cached_exists=yes$' && printf '%s\n' "$ks_out" | grep -q '^restored=1$'; then
+            pass "0.9.15 #4: kill_switch caches subnets and restores them when netshift_subnets is empty"
+        else
+            fail "0.9.15 #4: kill_switch cache/restore failed" "$ks_out"
+        fi
+    else
+        skip "nft or kill_switch.sh not available"
+    fi
+
+    # 3. cure_spoof_sni: case-insensitive match against tls.server_name (#14)
+    if command -v jq >/dev/null 2>&1 && [ -r "$lib/sing_box_config_facade.sh" ]; then
+        mkdir -p /usr/lib/netshift
+        ln -sf "$lib/helpers.sh" /usr/lib/netshift/helpers.sh
+        ln -sf "$lib/helpers.jq" /usr/lib/netshift/helpers.jq
+        ln -sf "$lib/sing_box_config_manager.sh" /usr/lib/netshift/sing_box_config_manager.sh
+        local sub_file="$work/sub.json" batch_out
+        printf '{"outbounds":[{"type":"vless","tag":"n1","server":"1.2.3.4","server_port":443,"uuid":"u","tls":{"enabled":true,"server_name":"YouTube.com"}},{"type":"vless","tag":"n2","server":"1.2.3.5","server_port":443,"uuid":"u","tls":{"enabled":true,"server_name":"example.com"}}]}' > "$sub_file"
+        batch_out="$(
+            . "$lib/constants.sh"
+            . "$lib/helpers.sh"
+            . "$lib/sing_box_config_manager.sh"
+            . "$lib/sing_box_config_facade.sh"
+            get_sing_box_version() { echo "1.14.6-extended-2.7.4"; }
+            is_sing_box_extended() { return 0; }
+            is_sing_box_extended_at_least() { return 0; }
+            core_has_tag() { return 0; }
+            NETSHIFT_TLS_CURE_SPOOF="youtube.com"
+            sing_box_cf_prepare_subscription_batch '{"outbounds":[]}' "$sub_file" 0 0 '[]' '[]' '{}'
+        )"
+        local n1_spoof n2_spoof
+        n1_spoof="$(printf '%s' "$batch_out" | jq -r '.outbounds[] | select(.tag=="n1") | .tls.spoof // ""' 2>/dev/null)"
+        n2_spoof="$(printf '%s' "$batch_out" | jq -r '.outbounds[] | select(.tag=="n2") | .tls.spoof // ""' 2>/dev/null)"
+        if [ -z "$n1_spoof" ] && [ "$n2_spoof" = "youtube.com" ]; then
+            pass "0.9.15 #14: cure_spoof_sni compares server_name case-insensitively"
+        else
+            fail "0.9.15 #14: cure_spoof_sni case-insensitive check failed" "n1=$n1_spoof n2=$n2_spoof"
+        fi
+    else
+        skip "jq or sing_box_config_facade.sh not available"
+    fi
+
+    # 4. failover_probe_candidates: 3-level nested groups + cycle guard (#15)
+    if command -v jq >/dev/null 2>&1 && [ -r "$lib/failover.sh" ]; then
+        local fo_out
+        fo_out="$(
+            . "$lib/constants.sh"
+            . "$lib/failover.sh"
+            FAILOVER_PROXIES_JSON='{"proxies":{"main-out":{"type":"Selector","now":"fast","all":["fast","cyc"]},"fast":{"type":"URLTest","now":"de","all":["de","us"]},"de":{"type":"URLTest","now":"de1","all":["de1","de2"]},"us":{"type":"URLTest","now":"us1","all":["us1","de1"]},"cyc":{"type":"Selector","now":"cyc","all":["cyc","de1"]},"de1":{"type":"VLESS"},"de2":{"type":"VLESS"},"us1":{"type":"VLESS"}}}'
+            failover_probe_candidates "main-out" | tr '\n' ','
+        )"
+        if [ "$fo_out" = "de1,de2,us1," ]; then
+            pass "0.9.15 #15: failover_probe_candidates expands 3-level nested groups with cycle guard"
+        else
+            fail "0.9.15 #15: failover_probe_candidates failed" "got=$fo_out"
+        fi
+    else
+        skip "jq or failover.sh not available"
+    fi
+
     rm -rf "$work"
 }
 

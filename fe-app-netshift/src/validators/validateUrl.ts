@@ -45,7 +45,7 @@ export function validateUrl(
   url: string,
   protocols = ['http:', 'https:'],
 ): ValidationResult {
-  if (!url.length) {
+  if (!url.length || /\s/.test(url)) {
     return { valid: false, message: _('Invalid URL format') };
   }
 

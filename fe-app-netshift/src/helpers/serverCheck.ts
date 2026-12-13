@@ -25,7 +25,10 @@ export function formatServerCheckError(errorCode?: string): string {
 }
 
 export function formatServerCheckVerdict(
-  entry: Pick<NetShift.ServersCheckReportEntry, 'verdict' | 'delay_ms'>,
+  entry: Pick<
+    NetShift.ServersCheckReportEntry,
+    'verdict' | 'delay_ms' | 'tcp_ok'
+  >,
 ): string {
   switch (entry.verdict) {
     case 'works':
@@ -35,7 +38,9 @@ export function formatServerCheckVerdict(
         'blocked by the provider: TCP connects, the traffic does not get through',
       );
     case 'no_answer':
-      return _('no answer: the server does not accept TCP connections');
+      return entry.tcp_ok === null
+        ? _('no answer: the server did not respond')
+        : _('no answer: the server does not accept TCP connections');
     case 'timeout':
       return _('the check did not finish in time');
     default:
@@ -89,6 +94,10 @@ export function formatServerCheckSuggestion(suggestionCode?: string): string {
       return _(
         'The server did not accept a TCP connection; check the server address, port, and firewall.',
       );
+    case 'udp_unreachable':
+      return _(
+        'The server did not respond over UDP/QUIC; check the server address, port, and firewall.',
+      );
     case 'timeout':
       return _('The section check exceeded its time budget.');
     case 'none':
@@ -124,6 +133,8 @@ export function formatServerCheckMessage(messageCode?: string): string {
       return _('No proxy sections to check');
     case 'done':
       return _('Server check finished');
+    case 'cancelled':
+      return _('Server check cancelled');
     case 'worker_gone':
       return _('The check did not finish (its worker is gone)');
     default:

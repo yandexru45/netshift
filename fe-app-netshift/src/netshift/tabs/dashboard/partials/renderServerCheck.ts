@@ -14,6 +14,8 @@ interface IRenderServerCheckProps {
   visible: boolean;
   // The start call is in flight.
   starting: boolean;
+  // The stop call is in flight.
+  stopping?: boolean;
   // The background job is running its way through the sections.
   running: boolean;
   // One job at a time: the start button is disabled while one runs.
@@ -22,6 +24,7 @@ interface IRenderServerCheckProps {
   // UCI section name -> the name the dashboard shows for it.
   sectionNames: Record<string, string>;
   onStart: () => void;
+  onStop?: () => void;
 }
 
 function verdictLine(entry: NetShift.ServersCheckReportEntry): string {
@@ -36,7 +39,15 @@ function reportRow(
   entry: NetShift.ServersCheckReportEntry,
   sectionNames: Record<string, string>,
 ) {
-  const name = sectionNames[entry.section ?? ''] || entry.section || '';
+  const sectionLabel = sectionNames[entry.section ?? ''] || entry.section || '';
+  const outboundLabel =
+    entry.outbound && entry.outbound !== `${entry.section}-out`
+      ? entry.outbound
+      : '';
+  const name =
+    outboundLabel && sectionLabel
+      ? `${sectionLabel} / ${outboundLabel}`
+      : sectionLabel || outboundLabel;
   const rows = [`${name} — ${verdictLine(entry)}`];
 
   if (entry.verdict === 'dpi_block') {
@@ -69,11 +80,13 @@ function reportRow(
 export function renderServerCheck({
   visible,
   starting,
+  stopping,
   running,
   disabled,
   report,
   sectionNames,
   onStart,
+  onStop,
 }: IRenderServerCheckProps) {
   if (!visible) {
     return E('div', {});
@@ -94,17 +107,28 @@ export function renderServerCheck({
       onClick: onStart,
       classNames: ['dashboard-check-all-servers'],
     }),
+    ...(running && onStop
+      ? [
+          renderButton({
+            text: _('Stop'),
+            loading: Boolean(stopping),
+            disabled: Boolean(stopping),
+            onClick: onStop,
+            classNames: ['cbi-button-negative', 'dashboard-stop-server-check'],
+          }),
+        ]
+      : []),
   ];
 
   if (report) {
     const results = Array.isArray(report.results) ? report.results : [];
-    const done = new Set(results.map((entry) => entry.section));
+    const doneSections = new Set(results.map((entry) => entry.section));
 
     // The sections the job has not reached yet: an hourglass each, in the
     // order the dashboard lists them, so the report fills in top to bottom.
     const pending = running
       ? Object.keys(sectionNames)
-          .filter((section) => !done.has(section))
+          .filter((section) => !doneSections.has(section))
           .map((section) =>
             E(
               'div',

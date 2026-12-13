@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: NETSHIFT\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-13 11:07+0300\n"
-"PO-Revision-Date: 2026-12-13 11:07+0300\n"
+"POT-Creation-Date: 2026-12-13 12:01+0300\n"
+"PO-Revision-Date: 2026-12-13 12:01+0300\n"
 "Last-Translator: review <review@local>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -71,19 +71,19 @@ msgstr ""
 msgid "%ss ago"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:813
+#: src/netshift/tabs/dashboard/initController.ts:905
 msgid "✔ Enabled"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:824
+#: src/netshift/tabs/dashboard/initController.ts:916
 msgid "✔ Running"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:814
+#: src/netshift/tabs/dashboard/initController.ts:906
 msgid "✘ Disabled"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:825
+#: src/netshift/tabs/dashboard/initController.ts:917
 msgid "✘ Stopped"
 msgstr ""
 
@@ -95,7 +95,7 @@ msgstr ""
 msgid "77.88.8.8 (Yandex)"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:1036
+#: src/netshift/tabs/dashboard/initController.ts:1128
 msgid "A dead server was left"
 msgstr ""
 
@@ -107,7 +107,7 @@ msgstr ""
 msgid "A forged TLS ClientHello carrying this whitelisted site name is injected before the real one, so an SNI-allowing middlebox lets the connection pass. Use a site the provider's allowlist always passes (e.g. youtube.com). Needs sing-box 1.14.0 or newer."
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:968
+#: src/netshift/tabs/dashboard/initController.ts:1060
 msgid "A newer version is available"
 msgstr ""
 
@@ -127,7 +127,7 @@ msgstr ""
 msgid "A server answered with the certificate of another site"
 msgstr ""
 
-#: src/helpers/serverCheck.ts:122
+#: src/helpers/serverCheck.ts:131
 msgid "A server check is already running"
 msgstr ""
 
@@ -135,7 +135,7 @@ msgstr ""
 msgid "Active"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:775
+#: src/netshift/tabs/dashboard/initController.ts:867
 msgid "Active Connections"
 msgstr ""
 
@@ -200,8 +200,8 @@ msgstr ""
 msgid "after boot"
 msgstr ""
 
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:88
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:153
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:92
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:167
 msgid "Age"
 msgstr ""
 
@@ -209,7 +209,7 @@ msgstr ""
 msgid "All QUIC (UDP/443)"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:332
+#: src/netshift/tabs/dashboard/initController.ts:368
 msgid "All subscriptions updated"
 msgstr ""
 
@@ -347,7 +347,7 @@ msgstr ""
 msgid "Blocked by a rule"
 msgstr ""
 
-#: src/helpers/serverCheck.ts:34
+#: src/helpers/serverCheck.ts:37
 msgid "blocked by the provider: TCP connects, the traffic does not get through"
 msgstr ""
 
@@ -359,7 +359,7 @@ msgstr ""
 msgid "Bootstrap DNS server"
 msgstr ""
 
-#: src/helpers/serverCheck.ts:69
+#: src/helpers/serverCheck.ts:74
 msgid "Both ClientHello split and record fragmentation are already enabled; try \"Cure: mask with a whitelisted SNI\" (sing-box 1.14+)."
 msgstr ""
 
@@ -435,7 +435,7 @@ msgstr ""
 msgid "Check after boot"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/partials/renderServerCheck.ts:91
+#: src/netshift/tabs/dashboard/partials/renderServerCheck.ts:104
 msgid "Check all servers"
 msgstr ""
 
@@ -467,7 +467,7 @@ msgstr ""
 msgid "Check update"
 msgstr ""
 
-#: src/netshift/tabs/webui/render.ts:354
+#: src/netshift/tabs/webui/render.ts:366
 msgid "Checking service status..."
 msgstr ""
 
@@ -486,7 +486,7 @@ msgstr ""
 msgid "Checking..."
 msgstr ""
 
-#: src/netshift/tabs/dashboard/partials/renderServerCheck.ts:90
+#: src/netshift/tabs/dashboard/partials/renderServerCheck.ts:103
 msgid "Checking… %s/%s"
 msgstr ""
 
@@ -520,6 +520,10 @@ msgstr ""
 msgid "Clash dashboard downloaded and served by sing-box."
 msgstr ""
 
+#: src/netshift/tabs/webui/render.ts:395
+msgid "Clash Web UI is disabled in Settings. Enable it and save & apply to open the Web UI."
+msgstr ""
+
 #: src/netshift/tabs/diagnostic/partials/renderAvailableActions.ts:127
 msgid "Clear subscription cache"
 msgstr ""
@@ -536,20 +540,20 @@ msgstr ""
 msgid "Client User-Agent"
 msgstr ""
 
-#: src/helpers/serverCheck.ts:61
+#: src/helpers/serverCheck.ts:66
 msgid "ClientHello split and record fragmentation did not help in the live trial; try \"Cure: mask with a whitelisted SNI\" (sing-box 1.14+)."
 msgstr ""
 
 #: src/partials/modal/renderModal.ts:26
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:93
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:101
 msgid "Close"
 msgstr ""
 
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:142
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:154
 msgid "Close all"
 msgstr ""
 
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:58
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:62
 msgid "Close all connections? Active downloads and calls will be interrupted."
 msgstr ""
 
@@ -625,7 +629,7 @@ msgstr ""
 msgid "Connection URL"
 msgstr ""
 
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:74
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:78
 #: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/netshift.js:195
 msgid "Connections"
 msgstr ""
@@ -643,7 +647,7 @@ msgstr ""
 msgid "Copy"
 msgstr ""
 
-#: src/netshift/methods/shell/index.ts:392
+#: src/netshift/methods/shell/index.ts:411
 #: src/netshift/methods/shell/pollSingBoxComponentAction.ts:93
 msgid "Core switch failed"
 msgstr ""
@@ -742,8 +746,8 @@ msgstr ""
 msgid "Delay value cannot be empty"
 msgstr ""
 
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:79
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:148
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:83
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:162
 msgid "Destination"
 msgstr ""
 
@@ -974,8 +978,8 @@ msgstr ""
 msgid "Dont Touch My DHCP!"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:709
-#: src/netshift/tabs/dashboard/initController.ts:743
+#: src/netshift/tabs/dashboard/initController.ts:801
+#: src/netshift/tabs/dashboard/initController.ts:835
 msgid "Downlink"
 msgstr ""
 
@@ -1009,7 +1013,7 @@ msgstr ""
 msgid "Downloading the list..."
 msgstr ""
 
-#: src/netshift/tabs/webui/render.ts:383
+#: src/netshift/tabs/webui/render.ts:404
 msgid "Downloading Web UI files..."
 msgstr ""
 
@@ -1255,7 +1259,7 @@ msgstr ""
 msgid "Exclusion"
 msgstr ""
 
-#: src/netshift/tabs/webui/render.ts:131
+#: src/netshift/tabs/webui/render.ts:132
 msgid "Exit fullscreen"
 msgstr ""
 
@@ -1275,7 +1279,7 @@ msgstr ""
 msgid "Fail-closed kill switch: while NetShift is not intercepting traffic — service restart or sing-box crash/recovery — traffic bound for proxied destinations is blocked instead of leaking straight to the internet, and DNS is not handed back to the direct resolvers, so proxied domains wait too. Boot before NetShift's first start is not covered."
 msgstr ""
 
-#: src/netshift/methods/shell/index.ts:552
+#: src/netshift/methods/shell/index.ts:571
 #: src/netshift/tabs/diagnostic/initController.ts:355
 #: src/netshift/tabs/diagnostic/initController.ts:359
 msgid "Failed to clear subscription cache"
@@ -1310,8 +1314,8 @@ msgstr ""
 msgid "Failed to read the subscription update status"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:541
-#: src/netshift/tabs/dashboard/initController.ts:545
+#: src/netshift/tabs/dashboard/initController.ts:579
+#: src/netshift/tabs/dashboard/initController.ts:583
 msgid "Failed to start the check"
 msgstr ""
 
@@ -1319,18 +1323,23 @@ msgstr ""
 msgid "Failed to start the task"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:313
-#: src/netshift/tabs/dashboard/initController.ts:319
+#: src/netshift/tabs/dashboard/initController.ts:633
+#: src/netshift/tabs/dashboard/initController.ts:637
+msgid "Failed to stop the check"
+msgstr ""
+
+#: src/netshift/tabs/dashboard/initController.ts:349
+#: src/netshift/tabs/dashboard/initController.ts:355
 #: src/netshift/tabs/dashboard/partials/renderSections.ts:196
 msgid "Failed to update subscription"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:340
-#: src/netshift/tabs/dashboard/initController.ts:346
+#: src/netshift/tabs/dashboard/initController.ts:376
+#: src/netshift/tabs/dashboard/initController.ts:382
 msgid "Failed to update subscriptions"
 msgstr ""
 
-#: src/netshift/tabs/webui/render.ts:177
+#: src/netshift/tabs/webui/render.ts:178
 msgid "Failed to update Web UI"
 msgstr ""
 
@@ -1422,8 +1431,8 @@ msgstr ""
 msgid "From the update source chosen above."
 msgstr ""
 
-#: src/netshift/tabs/webui/render.ts:122
-#: src/netshift/tabs/webui/render.ts:131
+#: src/netshift/tabs/webui/render.ts:123
+#: src/netshift/tabs/webui/render.ts:132
 msgid "Fullscreen"
 msgstr ""
 
@@ -1969,11 +1978,11 @@ msgstr ""
 msgid "Lists & Updates"
 msgstr ""
 
-#: src/helpers/serverCheck.ts:49
+#: src/helpers/serverCheck.ts:54
 msgid "Live trial confirmed: enable \"Cure: rewrite the TLS greeting into small records\"."
 msgstr ""
 
-#: src/helpers/serverCheck.ts:53
+#: src/helpers/serverCheck.ts:58
 msgid "Live trial confirmed: enable \"Cure: split the TLS greeting into TCP segments\"."
 msgstr ""
 
@@ -1993,7 +2002,7 @@ msgstr ""
 msgid "Log Level"
 msgstr ""
 
-#: src/netshift/tabs/webui/render.ts:336
+#: src/netshift/tabs/webui/render.ts:348
 msgid "LuCI is open over HTTPS, so your browser blocks embedding the HTTP Web UI (:9090). Open it in a new tab instead."
 msgstr ""
 
@@ -2047,7 +2056,7 @@ msgstr ""
 msgid "Matches no list, goes through the global proxy section"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:779
+#: src/netshift/tabs/dashboard/initController.ts:871
 msgid "Memory Usage"
 msgstr ""
 
@@ -2130,12 +2139,12 @@ msgstr ""
 msgid "Name of a second Proxy or VPN section for subscription and list downloads. The last working path is tried first."
 msgstr ""
 
-#: src/helpers/serverCheck.ts:57
+#: src/helpers/serverCheck.ts:62
 msgid "Neither ClientHello split nor record fragmentation helped in the live trial."
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:811
-#: src/netshift/tabs/dashboard/initController.ts:962
+#: src/netshift/tabs/dashboard/initController.ts:903
+#: src/netshift/tabs/dashboard/initController.ts:1054
 msgid "NetShift"
 msgstr ""
 
@@ -2189,7 +2198,11 @@ msgstr ""
 msgid "no answer"
 msgstr ""
 
-#: src/helpers/serverCheck.ts:38
+#: src/helpers/serverCheck.ts:42
+msgid "no answer: the server did not respond"
+msgstr ""
+
+#: src/helpers/serverCheck.ts:43
 msgid "no answer: the server does not accept TCP connections"
 msgstr ""
 
@@ -2209,7 +2222,7 @@ msgstr ""
 msgid "No other marking rules found"
 msgstr ""
 
-#: src/helpers/serverCheck.ts:124
+#: src/helpers/serverCheck.ts:133
 msgid "No proxy sections to check"
 msgstr ""
 
@@ -2219,7 +2232,7 @@ msgstr ""
 msgid "No run yet"
 msgstr ""
 
-#: src/helpers/serverCheck.ts:118
+#: src/helpers/serverCheck.ts:127
 msgid "No server check has run yet"
 msgstr ""
 
@@ -2357,8 +2370,8 @@ msgstr ""
 msgid "Only these UDP ports take the tunnel"
 msgstr ""
 
-#: src/netshift/tabs/webui/render.ts:216
-#: src/netshift/tabs/webui/render.ts:347
+#: src/netshift/tabs/webui/render.ts:217
+#: src/netshift/tabs/webui/render.ts:359
 msgid "Open in new tab"
 msgstr ""
 
@@ -2504,8 +2517,8 @@ msgstr ""
 msgid "Priority: next server if the previous one fails"
 msgstr ""
 
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:80
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:149
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:84
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:163
 msgid "Protocol"
 msgstr ""
 
@@ -2605,7 +2618,7 @@ msgstr ""
 msgid "Release the static lease of this device? It will get an address from the pool."
 msgstr ""
 
-#: src/netshift/tabs/webui/render.ts:112
+#: src/netshift/tabs/webui/render.ts:113
 msgid "Reload"
 msgstr ""
 
@@ -2662,8 +2675,8 @@ msgstr ""
 msgid "Restored. Reload the page to see the settings."
 msgstr ""
 
-#: src/netshift/tabs/webui/render.ts:372
-#: src/netshift/tabs/webui/render.ts:408
+#: src/netshift/tabs/webui/render.ts:384
+#: src/netshift/tabs/webui/render.ts:429
 msgid "Retry"
 msgstr ""
 
@@ -2675,8 +2688,8 @@ msgstr ""
 msgid "Reuse subscription from section"
 msgstr ""
 
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:82
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:151
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:86
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:165
 #: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/settings.js:313
 #: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/settings.js:492
 msgid "Route"
@@ -2881,7 +2894,7 @@ msgstr ""
 msgid "Selector Proxy Links (one per line)"
 msgstr ""
 
-#: src/netshift/methods/shell/index.ts:627
+#: src/netshift/methods/shell/index.ts:646
 msgid "Self-update failed"
 msgstr ""
 
@@ -2914,11 +2927,15 @@ msgstr ""
 msgid "Server"
 msgstr ""
 
-#: src/helpers/serverCheck.ts:126
+#: src/helpers/serverCheck.ts:137
+msgid "Server check cancelled"
+msgstr ""
+
+#: src/helpers/serverCheck.ts:135
 msgid "Server check finished"
 msgstr ""
 
-#: src/helpers/serverCheck.ts:120
+#: src/helpers/serverCheck.ts:129
 msgid "Server check started"
 msgstr ""
 
@@ -2926,7 +2943,7 @@ msgstr ""
 msgid "Server verdict"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/partials/renderServerCheck.ts:86
+#: src/netshift/tabs/dashboard/partials/renderServerCheck.ts:99
 msgid "Servers"
 msgstr ""
 
@@ -2934,7 +2951,7 @@ msgstr ""
 msgid "Servers per feed"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:808
+#: src/netshift/tabs/dashboard/initController.ts:900
 msgid "Services info"
 msgstr ""
 
@@ -2969,8 +2986,8 @@ msgstr ""
 msgid "Shows how many servers of the downloaded subscription the filters above keep, and which. Nothing is saved or changed."
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:822
-#: src/netshift/tabs/dashboard/initController.ts:963
+#: src/netshift/tabs/dashboard/initController.ts:914
+#: src/netshift/tabs/dashboard/initController.ts:1055
 #: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:561
 msgid "Sing-box"
 msgstr ""
@@ -2987,7 +3004,7 @@ msgstr ""
 msgid "Sing-box installed"
 msgstr ""
 
-#: src/netshift/tabs/webui/render.ts:362
+#: src/netshift/tabs/webui/render.ts:374
 msgid "sing-box is not running. Start the service to open the Web UI."
 msgstr ""
 
@@ -3031,8 +3048,8 @@ msgstr ""
 msgid "Sort by ping"
 msgstr ""
 
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:81
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:150
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:85
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:164
 msgid "Source"
 msgstr ""
 
@@ -3085,11 +3102,15 @@ msgstr ""
 msgid "Static"
 msgstr ""
 
+#: src/netshift/tabs/dashboard/partials/renderServerCheck.ts:113
+msgid "Stop"
+msgstr ""
+
 #: src/netshift/tabs/diagnostic/partials/renderAvailableActions.ts:61
 msgid "Stop NetShift"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:1041
+#: src/netshift/tabs/dashboard/initController.ts:1133
 msgid "stopped answering, the automatic choice is on again"
 msgstr ""
 
@@ -3138,7 +3159,7 @@ msgstr ""
 msgid "Subscription update timed out"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:309
+#: src/netshift/tabs/dashboard/initController.ts:345
 msgid "Subscription updated"
 msgstr ""
 
@@ -3174,7 +3195,7 @@ msgstr ""
 msgid "Switching sing-box core, this may take a few minutes…"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:772
+#: src/netshift/tabs/dashboard/initController.ts:864
 msgid "System info"
 msgstr ""
 
@@ -3249,11 +3270,11 @@ msgstr ""
 msgid "The check could not be run"
 msgstr ""
 
-#: src/helpers/serverCheck.ts:128
+#: src/helpers/serverCheck.ts:139
 msgid "The check did not finish (its worker is gone)"
 msgstr ""
 
-#: src/helpers/serverCheck.ts:40
+#: src/helpers/serverCheck.ts:45
 msgid "the check did not finish in time"
 msgstr ""
 
@@ -3265,11 +3286,11 @@ msgstr ""
 msgid "The ClientHello is rewritten into TLS records of 11-23 bytes each, the way Xray's finalmask does. Works where a plain split does not; the two cures can be combined."
 msgstr ""
 
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:73
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:77
 msgid "The connection list is not available: is the service running?"
 msgstr ""
 
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:133
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:143
 msgid "The connections the router is carrying right now. A closed connection is opened again by the application if it still needs it."
 msgstr ""
 
@@ -3307,7 +3328,7 @@ msgstr ""
 msgid "the latest version"
 msgstr ""
 
-#: src/helpers/serverCheck.ts:65
+#: src/helpers/serverCheck.ts:70
 msgid "The live cure trial could not run; try enabling ClientHello cures manually."
 msgstr ""
 
@@ -3353,7 +3374,7 @@ msgstr ""
 msgid "The router has a global IPv6 address, IPv6 handling is off"
 msgstr ""
 
-#: src/helpers/serverCheck.ts:93
+#: src/helpers/serverCheck.ts:102
 msgid "The section check exceeded its time budget."
 msgstr ""
 
@@ -3369,8 +3390,12 @@ msgstr ""
 msgid "The section is not saved yet: save it first."
 msgstr ""
 
-#: src/helpers/serverCheck.ts:89
+#: src/helpers/serverCheck.ts:94
 msgid "The server did not accept a TCP connection; check the server address, port, and firewall."
+msgstr ""
+
+#: src/helpers/serverCheck.ts:98
+msgid "The server did not respond over UDP/QUIC; check the server address, port, and firewall."
 msgstr ""
 
 #: src/validators/validateDnsForward.ts:70
@@ -3459,7 +3484,7 @@ msgstr ""
 msgid "This is a security trade-off: an attacker could intercept the fetch."
 msgstr ""
 
-#: src/helpers/serverCheck.ts:73
+#: src/helpers/serverCheck.ts:78
 msgid "This outbound does not use TLS (or uses QUIC), so ClientHello cures do not apply."
 msgstr ""
 
@@ -3508,11 +3533,11 @@ msgstr ""
 msgid "TLS and Reality fail with a wrong time: check NTP"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:706
+#: src/netshift/tabs/dashboard/initController.ts:798
 #: src/netshift/tabs/dashboard/partials/renderSections.ts:180
 #: src/netshift/tabs/dashboard/partials/renderSections.ts:181
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:85
-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:152
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:89
+#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/connections.js:166
 msgid "Traffic"
 msgstr ""
 
@@ -3528,7 +3553,7 @@ msgstr ""
 msgid "Traffic to these UDP ports never takes the tunnel (voice calls, games, NTP). Ports and ranges, separated by commas."
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:736
+#: src/netshift/tabs/dashboard/initController.ts:828
 msgid "Traffic Total"
 msgstr ""
 
@@ -3536,15 +3561,15 @@ msgstr ""
 msgid "Troubleshooting"
 msgstr ""
 
-#: src/helpers/serverCheck.ts:77
+#: src/helpers/serverCheck.ts:82
 msgid "Try enabling \"Cure: rewrite the TLS greeting into small records\"."
 msgstr ""
 
-#: src/helpers/serverCheck.ts:81
+#: src/helpers/serverCheck.ts:86
 msgid "Try enabling \"Cure: split the TLS greeting into TCP segments\"."
 msgstr ""
 
-#: src/helpers/serverCheck.ts:85
+#: src/helpers/serverCheck.ts:90
 msgid "Try enabling ClientHello cures (\"Cure: split the TLS greeting\" or \"Cure: rewrite the TLS greeting into small records\")."
 msgstr ""
 
@@ -3615,7 +3640,7 @@ msgstr ""
 msgid "Update is available"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:979
+#: src/netshift/tabs/dashboard/initController.ts:1071
 msgid "Update it in the Component Manager tab."
 msgstr ""
 
@@ -3635,7 +3660,7 @@ msgstr ""
 msgid "Update time"
 msgstr ""
 
-#: src/netshift/tabs/webui/render.ts:188
+#: src/netshift/tabs/webui/render.ts:189
 msgid "Update UI"
 msgstr ""
 
@@ -3647,11 +3672,11 @@ msgstr ""
 msgid "Updated %s"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/partials/renderServerCheck.ts:139
+#: src/netshift/tabs/dashboard/partials/renderServerCheck.ts:163
 msgid "Updated: %s"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:326
+#: src/netshift/tabs/dashboard/initController.ts:362
 msgid "Updating all subscriptions… this may take a minute"
 msgstr ""
 
@@ -3659,8 +3684,8 @@ msgstr ""
 msgid "Updating NetShift, this may take a few minutes; the page will reload…"
 msgstr ""
 
-#: src/netshift/tabs/dashboard/initController.ts:708
-#: src/netshift/tabs/dashboard/initController.ts:739
+#: src/netshift/tabs/dashboard/initController.ts:800
+#: src/netshift/tabs/dashboard/initController.ts:831
 msgid "Uplink"
 msgstr ""
 
@@ -3856,14 +3881,14 @@ msgstr ""
 msgid "Warning: Russia inside can only be used with %s. %s already in Russia inside and have been removed from selection."
 msgstr ""
 
-#: src/netshift/tabs/webui/render.ts:164
-#: src/netshift/tabs/webui/render.ts:178
+#: src/netshift/tabs/webui/render.ts:165
+#: src/netshift/tabs/webui/render.ts:179
 #: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/netshift.js:133
 #: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/settings.js:1367
 msgid "Web UI"
 msgstr ""
 
-#: src/netshift/tabs/webui/render.ts:417
+#: src/netshift/tabs/webui/render.ts:438
 msgid "Web UI files have not been downloaded yet. Check internet/proxy settings or Diagnostics logs, then retry or update the UI."
 msgstr ""
 
@@ -3871,7 +3896,7 @@ msgstr ""
 msgid "Web UI Storage"
 msgstr ""
 
-#: src/netshift/tabs/webui/render.ts:165
+#: src/netshift/tabs/webui/render.ts:166
 msgid "Web UI updated successfully"
 msgstr ""
 
@@ -3931,7 +3956,7 @@ msgstr ""
 msgid "With several WAN interfaces choose the one whose address represents you. Automatic uses the first working one."
 msgstr ""
 
-#: src/helpers/serverCheck.ts:32
+#: src/helpers/serverCheck.ts:35
 msgid "works (%s ms)"
 msgstr ""
 

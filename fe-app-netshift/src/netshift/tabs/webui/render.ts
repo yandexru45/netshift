@@ -59,7 +59,7 @@ function waitMs(ms: number): Promise<void> {
 }
 
 export function render(): HTMLElement {
-  const { preset, embedUrl } = readWebUIConfig();
+  let { preset, embedUrl } = readWebUIConfig();
   const canManage =
     typeof L !== 'undefined' && typeof L.hasViewPermission === 'function'
       ? L.hasViewPermission()
@@ -88,6 +88,7 @@ export function render(): HTMLElement {
 
   function reloadIframe() {
     if (!iframe) return;
+    syncWebUIConfig();
     cancelPendingReload();
     iframe.src = 'about:blank';
     const schedule =
@@ -216,9 +217,11 @@ export function render(): HTMLElement {
     _('Open in new tab'),
   );
 
+  const badgeNode = E('span', { class: 'ns-webui-badge' }, presetLabel(preset));
+
   const toolbar = E('div', { class: 'ns-webui-toolbar' }, [
     E('div', { class: 'ns-webui-toolbar__info' }, [
-      E('span', { class: 'ns-webui-badge' }, presetLabel(preset)),
+      badgeNode,
       E(
         'span',
         { class: 'ns-webui-endpoint' },
@@ -232,6 +235,14 @@ export function render(): HTMLElement {
       openTabLink,
     ]),
   ]);
+
+  function syncWebUIConfig() {
+    const next = readWebUIConfig();
+    preset = next.preset;
+    embedUrl = next.embedUrl;
+    badgeNode.textContent = presetLabel(preset);
+    openTabLink.setAttribute('href', embedUrl);
+  }
 
   function showNoticeCard(message: string, ...actionNodes: HTMLElement[]) {
     cleanupFrameListeners?.();
@@ -330,6 +341,7 @@ export function render(): HTMLElement {
   async function mount() {
     const gen = ++mountGeneration;
     noticeUpgradeBtnContainer = null;
+    syncWebUIConfig();
 
     if (isClashEmbedMixedContent()) {
       showNoticeCard(
@@ -377,6 +389,15 @@ export function render(): HTMLElement {
 
     let uiStatus = await NetShiftShellMethods.getClashUIStatus();
     if (isStaleMount(gen)) return;
+
+    if (uiStatus.success && uiStatus.data.enabled === 0) {
+      showNoticeCard(
+        _(
+          'Clash Web UI is disabled in Settings. Enable it and save & apply to open the Web UI.',
+        ),
+      );
+      return;
+    }
 
     if (uiStatus.success && !uiStatus.data.ready) {
       contentHost.replaceChildren(

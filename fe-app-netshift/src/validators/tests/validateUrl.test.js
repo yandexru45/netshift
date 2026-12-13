@@ -23,6 +23,8 @@ const invalidUrls = [
   ['Bad IPv4 host', 'https://999.1.1.1/x'],
   ['Bad protocol with IP host', 'ftp://1.2.3.4'],
   ['No host', 'https://'],
+  ['Whitespace in path', 'https://example.com/my ui.zip'],
+  ['Whitespace in query', 'https://example.com/?q=a b'],
 ];
 
 describe('validateUrl', () => {

@@ -52,6 +52,9 @@ describe('serverCheck formatters', () => {
     expect(formatServerCheckVerdict({ verdict: 'timeout' })).toBe(
       'the check did not finish in time',
     );
+    expect(
+      formatServerCheckVerdict({ verdict: 'no_answer', tcp_ok: null }),
+    ).toBe('no answer: the server did not respond');
   });
 
   it('maps suggestion codes and cure_trial prefixes', () => {
@@ -61,6 +64,9 @@ describe('serverCheck formatters', () => {
     ).toContain('small records');
     expect(formatServerCheckSuggestion('no_tls_check_server')).toContain(
       'QUIC',
+    );
+    expect(formatServerCheckSuggestion('udp_unreachable')).toContain(
+      'UDP/QUIC',
     );
     expect(formatCureTrialPrefix({ tried: true, helped: true })).toBe('✅ ');
     expect(formatCureTrialPrefix({ tried: true, helped: false })).toBe('⚠️ ');
@@ -86,6 +92,9 @@ describe('serverCheck formatters', () => {
       'No proxy sections to check',
     );
     expect(formatServerCheckMessage('done')).toBe('Server check finished');
+    expect(formatServerCheckMessage('cancelled')).toBe(
+      'Server check cancelled',
+    );
     expect(formatServerCheckMessage('worker_gone')).toBe(
       'The check did not finish (its worker is gone)',
     );

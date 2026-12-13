@@ -78,6 +78,29 @@ kill_switch_delete() {
     fi
 }
 
+# Cache helpers for guard_subnets: when list_update fails (or hasn't run yet) on
+# startup, NetShiftTable's netshift_subnets set is empty. Keeping the last
+# non-empty subnet list in persistent state lets block_leaks fail closed across
+# restarts instead of dropping protection silently.
+_kill_switch_cache_dir() {
+    printf '%s\n' "${KILL_SWITCH_CACHE_DIR:-$NETSHIFT_STATE_DIR}"
+}
+
+_kill_switch_cache_save() {
+    local src="$1" dst="$2" dir tmp
+
+    [ -s "$src" ] || return 0
+    cmp -s "$src" "$dst" 2> /dev/null && return 0
+    dir="$(dirname "$dst")"
+    mkdir -p "$dir" 2> /dev/null || return 1
+    tmp="$dst.tmp.$$"
+    if cp "$src" "$tmp" 2> /dev/null && mv -f "$tmp" "$dst" 2> /dev/null; then
+        return 0
+    fi
+    rm -f "$tmp" 2> /dev/null
+    return 1
+}
+
 # Mirror a batch that was just added to a NetShiftTable set ($2: the IPv4 set
 # name) into the matching guard set. No-op when the option is off, the guard
 # does not exist yet (first start) or a rebuild is about to replace it anyway.
@@ -109,6 +132,21 @@ kill_switch_mirror_file() {
         nft_add_set_elements_from_file_chunked_v6 "$filepath" "$NFT_GUARD_TABLE_NAME" "$guard_v6"
     fi
 
+    if [ "$source_set" = "$NFT_COMMON_SET_NAME" ]; then
+        local cache_dir tmp_cache
+        cache_dir="$(_kill_switch_cache_dir)"
+        tmp_cache="$(mktemp 2> /dev/null)"
+        if [ -n "$tmp_cache" ]; then
+            kill_switch_read_set "$NFT_TABLE_NAME" "$NFT_COMMON_SET_NAME" > "$tmp_cache"
+            _kill_switch_cache_save "$tmp_cache" "$cache_dir/guard-subnets.v4"
+            if netshift_ipv6_enabled; then
+                kill_switch_read_set "$NFT_TABLE_NAME" "$NFT_COMMON_SET_NAME_V6" > "$tmp_cache"
+                _kill_switch_cache_save "$tmp_cache" "$cache_dir/guard-subnets.v6"
+            fi
+            rm -f "$tmp_cache"
+        fi
+    fi
+
     return 0
 }
 
@@ -138,6 +176,21 @@ kill_switch_emit_elements() {
 
     if [ -n "$chunk" ]; then
         echo "add element inet $NFT_GUARD_TABLE_NAME $set { $chunk }"
+    fi
+
+    if [ "$source_set" = "$NFT_COMMON_SET_NAME" ]; then
+        local cache_dir tmp_cache
+        cache_dir="$(_kill_switch_cache_dir)"
+        tmp_cache="$(mktemp 2> /dev/null)"
+        if [ -n "$tmp_cache" ]; then
+            kill_switch_read_set "$NFT_TABLE_NAME" "$NFT_COMMON_SET_NAME" > "$tmp_cache"
+            _kill_switch_cache_save "$tmp_cache" "$cache_dir/guard-subnets.v4"
+            if netshift_ipv6_enabled; then
+                kill_switch_read_set "$NFT_TABLE_NAME" "$NFT_COMMON_SET_NAME_V6" > "$tmp_cache"
+                _kill_switch_cache_save "$tmp_cache" "$cache_dir/guard-subnets.v6"
+            fi
+            rm -f "$tmp_cache"
+        fi
     fi
 
     return 0
@@ -338,6 +391,21 @@ _kill_switch_emit_drops() {
         fi
     fi
 
+    if [ "$source_set" = "$NFT_COMMON_SET_NAME" ]; then
+        local cache_dir tmp_cache
+        cache_dir="$(_kill_switch_cache_dir)"
+        tmp_cache="$(mktemp 2> /dev/null)"
+        if [ -n "$tmp_cache" ]; then
+            kill_switch_read_set "$NFT_TABLE_NAME" "$NFT_COMMON_SET_NAME" > "$tmp_cache"
+            _kill_switch_cache_save "$tmp_cache" "$cache_dir/guard-subnets.v4"
+            if netshift_ipv6_enabled; then
+                kill_switch_read_set "$NFT_TABLE_NAME" "$NFT_COMMON_SET_NAME_V6" > "$tmp_cache"
+                _kill_switch_cache_save "$tmp_cache" "$cache_dir/guard-subnets.v6"
+            fi
+            rm -f "$tmp_cache"
+        fi
+    fi
+
     return 0
 }
 
@@ -393,6 +461,24 @@ kill_switch_apply() {
         nft list set inet "$NFT_TABLE_NAME" "$NFT_COMMON_SET_NAME" 2> /dev/null |
         grep -Eq 'elements = \{[[:space:]]*[^[:space:]}]'; then
         log "block_leaks: $NFT_COMMON_SET_NAME is not empty but parsed to nothing; guard subnets will be empty" "warn"
+    fi
+
+    local cache_dir
+    cache_dir="$(_kill_switch_cache_dir)"
+    if [ -s "$data_sub4" ]; then
+        _kill_switch_cache_save "$data_sub4" "$cache_dir/guard-subnets.v4"
+    elif [ -s "$cache_dir/guard-subnets.v4" ]; then
+        cp "$cache_dir/guard-subnets.v4" "$data_sub4" 2> /dev/null &&
+            log "block_leaks: $NFT_COMMON_SET_NAME is empty; restored cached subnets into $NFT_GUARD_TABLE_NAME" "warn"
+    elif [ -z "$(get_global_proxy_section)" ]; then
+        log "block_leaks: $NFT_COMMON_SET_NAME and cache are empty; $NFT_GUARD_TABLE_NAME has no proxied subnets until lists are updated" "warn"
+    fi
+    if [ "$v6" -eq 1 ]; then
+        if [ -s "$data_sub6" ]; then
+            _kill_switch_cache_save "$data_sub6" "$cache_dir/guard-subnets.v6"
+        elif [ -s "$cache_dir/guard-subnets.v6" ]; then
+            cp "$cache_dir/guard-subnets.v6" "$data_sub6" 2> /dev/null
+        fi
     fi
 
     kill_switch_collect_sources "$data_src4" "$data_src6"

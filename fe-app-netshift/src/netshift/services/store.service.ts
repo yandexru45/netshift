@@ -199,6 +199,7 @@ export interface StoreType {
     report: NetShift.ServersCheckReport | null;
     polling: boolean;
     starting: boolean;
+    stopping: boolean;
   };
   diagnosticsRunAction: {
     loading: boolean;
@@ -291,6 +292,7 @@ const initialStore: StoreType = {
     report: null,
     polling: false,
     starting: false,
+    stopping: false,
   },
   ...initialDiagnosticStore,
   ...initialManagerStore,

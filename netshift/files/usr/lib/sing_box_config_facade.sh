@@ -1401,7 +1401,7 @@ sing_box_cf_prepare_subscription_batch() {
                               and ((.tls.reality.enabled // false) == false)
                               and ((.tls.server_name // "") as $sn
                                    | (($sn | length) > 0)
-                                     and ($sn != $cure_spoof)
+                                     and (($sn | ascii_downcase) != ($cure_spoof | ascii_downcase))
                                      and (($sn | contains(":")) | not)
                                      and ((($sn | split(".")) as $p
                                           | (($p | length) == 4)

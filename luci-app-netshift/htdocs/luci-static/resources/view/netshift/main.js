@@ -198,7 +198,7 @@ function extractHost(url) {
   return rest;
 }
 function validateUrl(url, protocols = ["http:", "https:"]) {
-  if (!url.length) {
+  if (!url.length || /\s/.test(url)) {
     return { valid: false, message: _("Invalid URL format") };
   }
   const hasValidProtocol = protocols.some((p) => url.indexOf(p + "//") === 0);
@@ -1384,6 +1384,12 @@ var NetShiftShellMethods = {
     void 0,
     { nobatch: true, timeout: 15e3 }
   ),
+  checkServersStop: async () => callBaseMethod(
+    NetShift.AvailableMethods.CHECK_SERVERS,
+    ["stop"],
+    void 0,
+    { nobatch: true, timeout: 15e3 }
+  ),
   panicStatus: async () => callBaseMethod(
     NetShift.AvailableMethods.PANIC,
     ["status"],
@@ -1482,6 +1488,17 @@ var NetShiftShellMethods = {
     void 0,
     // The dashboard probes many servers at once; batched, they would run
     // one by one and all answer together.
+    { nobatch: true }
+  ),
+  getClashApiGroupLatency: async (group, section) => callBaseMethod(
+    NetShift.AvailableMethods.CLASH_API,
+    [
+      NetShift.AvailableClashAPIMethods.GET_GROUP_LATENCY,
+      group,
+      "5000",
+      ...section ? [section] : []
+    ],
+    void 0,
     { nobatch: true }
   ),
   setClashApiGroupProxy: async (group, proxy) => callBaseMethod(NetShift.AvailableMethods.CLASH_API, [
@@ -2831,7 +2848,8 @@ var initialStore = {
   serverCheck: {
     report: null,
     polling: false,
-    starting: false
+    starting: false,
+    stopping: false
   },
   ...initialDiagnosticStore,
   ...initialManagerStore
@@ -4456,7 +4474,7 @@ function formatServerCheckVerdict(entry) {
         "blocked by the provider: TCP connects, the traffic does not get through"
       );
     case "no_answer":
-      return _("no answer: the server does not accept TCP connections");
+      return entry.tcp_ok === null ? _("no answer: the server did not respond") : _("no answer: the server does not accept TCP connections");
     case "timeout":
       return _("the check did not finish in time");
     default:
@@ -4509,6 +4527,10 @@ function formatServerCheckSuggestion(suggestionCode) {
       return _(
         "The server did not accept a TCP connection; check the server address, port, and firewall."
       );
+    case "udp_unreachable":
+      return _(
+        "The server did not respond over UDP/QUIC; check the server address, port, and firewall."
+      );
     case "timeout":
       return _("The section check exceeded its time budget.");
     case "none":
@@ -4540,6 +4562,8 @@ function formatServerCheckMessage(messageCode) {
       return _("No proxy sections to check");
     case "done":
       return _("Server check finished");
+    case "cancelled":
+      return _("Server check cancelled");
     case "worker_gone":
       return _("The check did not finish (its worker is gone)");
     default:
@@ -4990,7 +5014,9 @@ function verdictLine(entry) {
   return formatServerCheckVerdict(entry);
 }
 function reportRow(entry, sectionNames) {
-  const name = sectionNames[entry.section ?? ""] || entry.section || "";
+  const sectionLabel = sectionNames[entry.section ?? ""] || entry.section || "";
+  const outboundLabel = entry.outbound && entry.outbound !== `${entry.section}-out` ? entry.outbound : "";
+  const name = outboundLabel && sectionLabel ? `${sectionLabel} / ${outboundLabel}` : sectionLabel || outboundLabel;
   const rows = [`${name} \u2014 ${verdictLine(entry)}`];
   if (entry.verdict === "dpi_block") {
     const suggestion = formatServerCheckSuggestion(entry.suggestion_code);
@@ -5012,11 +5038,13 @@ function reportRow(entry, sectionNames) {
 function renderServerCheck({
   visible,
   starting,
+  stopping,
   running,
   disabled,
   report,
   sectionNames,
-  onStart
+  onStart,
+  onStop
 }) {
   if (!visible) {
     return E("div", {});
@@ -5033,12 +5061,21 @@ function renderServerCheck({
       disabled: disabled || running,
       onClick: onStart,
       classNames: ["dashboard-check-all-servers"]
-    })
+    }),
+    ...running && onStop ? [
+      renderButton({
+        text: _("Stop"),
+        loading: Boolean(stopping),
+        disabled: Boolean(stopping),
+        onClick: onStop,
+        classNames: ["cbi-button-negative", "dashboard-stop-server-check"]
+      })
+    ] : []
   ];
   if (report) {
     const results = Array.isArray(report.results) ? report.results : [];
-    const done = new Set(results.map((entry) => entry.section));
-    const pending = running ? Object.keys(sectionNames).filter((section) => !done.has(section)).map(
+    const doneSections = new Set(results.map((entry) => entry.section));
+    const pending = running ? Object.keys(sectionNames).filter((section) => !doneSections.has(section)).map(
       (section) => E(
         "div",
         { class: "pdk_dashboard-page__server-check__row" },
@@ -5405,8 +5442,9 @@ async function fetchSubscriptionInfo() {
 }
 async function connectToClashSockets() {
   const clashApiSecret = await getClashApiSecret();
+  const encodedSecret = encodeURIComponent(clashApiSecret);
   socket.subscribe(
-    `${getClashWsUrl()}/traffic?token=${clashApiSecret}`,
+    `${getClashWsUrl()}/traffic?token=${encodedSecret}`,
     (msg) => {
       const parsedMsg = JSON.parse(msg);
       store.set({
@@ -5433,7 +5471,7 @@ async function connectToClashSockets() {
     }
   );
   socket.subscribe(
-    `${getClashWsUrl()}/connections?token=${clashApiSecret}`,
+    `${getClashWsUrl()}/connections?token=${encodedSecret}`,
     (msg) => {
       const parsedMsg = JSON.parse(msg);
       store.set({
@@ -5510,18 +5548,47 @@ async function handleTestSectionLatency(section) {
     ]
   }));
   try {
-    await runWithConcurrency(probe, LATENCY_PROBE_CONCURRENCY, async (code) => {
-      const latency = await NetShiftShellMethods.getClashApiProxyLatency(
-        code,
-        section.sectionName
-      ).then((response) => response.success && response.data?.delay || 0).catch(() => 0);
-      updateSectionsWidget((widget) => ({
-        data: setOutboundLatency(widget.data, code, latency),
-        latencyPendingOutbounds: widget.latencyPendingOutbounds.filter(
-          (item) => item !== code
-        )
-      }));
-    });
+    if (probe.length > 0) {
+      await runWithConcurrency(
+        probe,
+        LATENCY_PROBE_CONCURRENCY,
+        async (code) => {
+          const latency = await NetShiftShellMethods.getClashApiProxyLatency(
+            code,
+            section.sectionName
+          ).then((response) => response.success && response.data?.delay || 0).catch(() => 0);
+          updateSectionsWidget((widget) => ({
+            data: setOutboundLatency(widget.data, code, latency),
+            latencyPendingOutbounds: widget.latencyPendingOutbounds.filter(
+              (item) => item !== code
+            )
+          }));
+        }
+      );
+    } else if (groups.length > 0) {
+      await runWithConcurrency(
+        groups,
+        LATENCY_PROBE_CONCURRENCY,
+        async (groupCode) => {
+          const delays = await NetShiftShellMethods.getClashApiGroupLatency(
+            groupCode,
+            section.sectionName
+          ).then(
+            (response) => response.success && response.data ? response.data : null
+          ).catch(() => null);
+          const positive = delays ? Object.values(delays).filter(
+            (ms) => typeof ms === "number" && ms > 0
+          ) : [];
+          const latency = positive.length > 0 ? Math.min(...positive) : 0;
+          updateSectionsWidget((widget) => ({
+            data: setOutboundLatency(widget.data, groupCode, latency),
+            latencyPendingOutbounds: widget.latencyPendingOutbounds.filter(
+              (item) => item !== groupCode
+            )
+          }));
+        }
+      );
+    }
     await fetchDashboardSections();
   } finally {
     updateSectionsWidget((widget) => ({
@@ -5632,11 +5699,13 @@ function renderServerCheckWidget() {
     renderServerCheck({
       visible: canWriteNetshift() && !sectionsWidget.loading && !sectionsWidget.failed && !sectionsWidget.notConfigured && Object.keys(sectionNames).length > 0,
       starting: store.get().serverCheck.starting,
+      stopping: store.get().serverCheck.stopping,
       running: store.get().serverCheck.report?.running === true && store.get().serverCheck.polling,
       disabled: store.get().serverCheck.starting,
       report: store.get().serverCheck.report,
       sectionNames,
-      onStart: handleStartServerCheck
+      onStart: handleStartServerCheck,
+      onStop: handleStopServerCheck
     })
   );
 }
@@ -5738,6 +5807,52 @@ async function handleStartServerCheck() {
   } finally {
     store.set({
       serverCheck: { ...store.get().serverCheck, starting: false }
+    });
+    renderServerCheckWidget();
+  }
+}
+async function handleStopServerCheck() {
+  const state = store.get().serverCheck;
+  if (!canWriteNetshift() || state.stopping || !state.report?.running) {
+    return;
+  }
+  store.set({
+    serverCheck: { ...state, stopping: true }
+  });
+  renderServerCheckWidget();
+  try {
+    const response = await NetShiftShellMethods.checkServersStop();
+    const report = response.success && isServersCheckReport(response.data) ? response.data : null;
+    if (report) {
+      serverCheckPollToken += 1;
+      if (serverCheckPollTimer !== null) {
+        clearTimeout(serverCheckPollTimer);
+        serverCheckPollTimer = null;
+      }
+      if (serverCheckPollResolve !== null) {
+        serverCheckPollResolve();
+        serverCheckPollResolve = null;
+      }
+      store.set({
+        serverCheck: {
+          ...store.get().serverCheck,
+          polling: false,
+          report
+        }
+      });
+      const message = formatServerCheckMessage(report.message_code);
+      if (message) {
+        showToast(message, "info");
+      }
+    } else {
+      showToast(_("Failed to stop the check"), "error");
+    }
+  } catch (e) {
+    logger.error("[DASHBOARD]", "handleStopServerCheck: failed", e);
+    showToast(_("Failed to stop the check"), "error");
+  } finally {
+    store.set({
+      serverCheck: { ...store.get().serverCheck, stopping: false }
     });
     renderServerCheckWidget();
   }
@@ -7422,6 +7537,7 @@ var READ_CLASH_COMMANDS = /* @__PURE__ */ new Set([
   "get_proxies",
   "get_connections",
   "get_proxy_latency",
+  "get_group_latency",
   "ui_status"
 ]);
 function readOnlyCommand(command, args) {
@@ -9831,7 +9947,7 @@ function waitMs(ms) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 function render4() {
-  const { preset, embedUrl } = readWebUIConfig();
+  let { preset, embedUrl } = readWebUIConfig();
   const canManage = typeof L !== "undefined" && typeof L.hasViewPermission === "function" ? L.hasViewPermission() : true;
   const root = E("div", { class: "ns-webui-page" });
   const contentHost = E("div", { class: "ns-webui-content" });
@@ -9854,6 +9970,7 @@ function render4() {
   }
   function reloadIframe() {
     if (!iframe) return;
+    syncWebUIConfig();
     cancelPendingReload();
     iframe.src = "about:blank";
     const schedule = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (cb) => window.setTimeout(cb, 0);
@@ -9965,9 +10082,10 @@ function render4() {
     },
     _("Open in new tab")
   );
+  const badgeNode = E("span", { class: "ns-webui-badge" }, presetLabel(preset));
   const toolbar = E("div", { class: "ns-webui-toolbar" }, [
     E("div", { class: "ns-webui-toolbar__info" }, [
-      E("span", { class: "ns-webui-badge" }, presetLabel(preset)),
+      badgeNode,
       E(
         "span",
         { class: "ns-webui-endpoint" },
@@ -9981,6 +10099,13 @@ function render4() {
       openTabLink
     ])
   ]);
+  function syncWebUIConfig() {
+    const next = readWebUIConfig();
+    preset = next.preset;
+    embedUrl = next.embedUrl;
+    badgeNode.textContent = presetLabel(preset);
+    openTabLink.setAttribute("href", embedUrl);
+  }
   function showNoticeCard(message, ...actionNodes) {
     cleanupFrameListeners?.();
     cleanupFrameListeners = null;
@@ -10058,6 +10183,7 @@ function render4() {
   async function mount() {
     const gen = ++mountGeneration;
     noticeUpgradeBtnContainer = null;
+    syncWebUIConfig();
     if (isClashEmbedMixedContent()) {
       showNoticeCard(
         _(
@@ -10100,6 +10226,14 @@ function render4() {
     }
     let uiStatus = await NetShiftShellMethods.getClashUIStatus();
     if (isStaleMount(gen)) return;
+    if (uiStatus.success && uiStatus.data.enabled === 0) {
+      showNoticeCard(
+        _(
+          "Clash Web UI is disabled in Settings. Enable it and save & apply to open the Web UI."
+        )
+      );
+      return;
+    }
     if (uiStatus.success && !uiStatus.data.ready) {
       contentHost.replaceChildren(
         E("div", { class: "card ns-muted" }, _("Downloading Web UI files..."))

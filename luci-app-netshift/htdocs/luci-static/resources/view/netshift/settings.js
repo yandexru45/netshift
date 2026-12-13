@@ -1428,7 +1428,7 @@ function createSettingsContent(section) {
       "Secret key for authenticating remote access to YACD when WAN access is enabled.",
     ),
   );
-  o.depends("enable_yacd_wan_access", "1");
+  o.depends({ enable_yacd: "1", enable_yacd_wan_access: "1" });
   o.password = true;
   o.rmempty = false;
 

@@ -45,6 +45,10 @@ function buildConnections() {
       E("option", { value: "host" }, _("By address")),
     ],
   );
+  const canManage =
+    typeof L !== "undefined" && typeof L.hasViewPermission === "function"
+      ? L.hasViewPermission()
+      : true;
   let snapshot = main.EMPTY_CONNECTIONS;
   let failed = false;
   let timer = null;
@@ -86,13 +90,19 @@ function buildConnections() {
             `↓ ${main.prettyBytes(connection.download)} ↑ ${main.prettyBytes(connection.upload)}`,
           ]),
           E("td", { class: "td", "data-title": _("Age") }, [ageText(connection)]),
-          E("td", { class: "td" }, [
-            E(
-              "button",
-              { class: "btn cbi-button", click: () => closeOne(connection) },
-              _("Close"),
-            ),
-          ]),
+          E(
+            "td",
+            { class: "td" },
+            canManage
+              ? [
+                  E(
+                    "button",
+                    { class: "btn cbi-button", click: () => closeOne(connection) },
+                    _("Close"),
+                  ),
+                ]
+              : [],
+          ),
         ]),
       ),
     );
@@ -138,8 +148,12 @@ function buildConnections() {
     E("div", { class: "cbi-value" }, [searchInput]),
     E("div", { class: "cbi-value" }, [
       sortSelect,
-      " ",
-      E("button", { class: "btn cbi-button-negative", click: closeAll }, _("Close all")),
+      ...(canManage
+        ? [
+            " ",
+            E("button", { class: "btn cbi-button-negative", click: closeAll }, _("Close all")),
+          ]
+        : []),
     ]),
     E("div", { class: "table" }, [
       E("table", { class: "table ns-table" }, [

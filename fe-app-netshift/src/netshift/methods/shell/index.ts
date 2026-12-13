@@ -138,6 +138,13 @@ export const NetShiftShellMethods = {
       undefined,
       { nobatch: true, timeout: 15000 },
     ),
+  checkServersStop: async () =>
+    callBaseMethod<NetShift.ServersCheckReport>(
+      NetShift.AvailableMethods.CHECK_SERVERS,
+      ['stop'],
+      undefined,
+      { nobatch: true, timeout: 15000 },
+    ),
   panicStatus: async () =>
     callBaseMethod<NetShift.PanicStatus>(
       NetShift.AvailableMethods.PANIC,
@@ -260,6 +267,18 @@ export const NetShiftShellMethods = {
       undefined,
       // The dashboard probes many servers at once; batched, they would run
       // one by one and all answer together.
+      { nobatch: true },
+    ),
+  getClashApiGroupLatency: async (group: string, section?: string) =>
+    callBaseMethod<Record<string, number>>(
+      NetShift.AvailableMethods.CLASH_API,
+      [
+        NetShift.AvailableClashAPIMethods.GET_GROUP_LATENCY,
+        group,
+        '5000',
+        ...(section ? [section] : []),
+      ],
+      undefined,
       { nobatch: true },
     ),
   setClashApiGroupProxy: async (group: string, proxy: string) =>

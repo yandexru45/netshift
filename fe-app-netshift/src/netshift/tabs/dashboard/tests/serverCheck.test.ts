@@ -229,6 +229,7 @@ describe('pollServerCheckReport & loadServerCheckState', () => {
         report: newerReport,
         polling: true,
         starting: false,
+        stopping: false,
       },
     });
 

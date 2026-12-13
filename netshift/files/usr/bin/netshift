@@ -5948,6 +5948,7 @@ configure_outbound_handler() {
                         log "Failed to enumerate subscription group keys for section '$section'. Aborted." "fatal"
                         exit 1
                     }
+                    trap 'rm -f "$group_keys_tmp" 2>/dev/null' EXIT INT TERM
                     echo "$grouping_json" | jq -r '.group_order[]' 2>/dev/null > "$group_keys_tmp"
                     while IFS= read -r group_key || [ -n "$group_key" ]; do
                         group_outbounds="$(echo "$grouping_json" | jq -c --arg group_key "$group_key" '.groups[$group_key] // []' 2>/dev/null)"
@@ -5964,6 +5965,7 @@ configure_outbound_handler() {
                         )
                     done < "$group_keys_tmp"
                     rm -f "$group_keys_tmp"
+                    trap - EXIT INT TERM
 
                     if [ -z "$selector_outbounds_json" ]; then
                         selector_outbounds_json="[]"
@@ -8828,6 +8830,7 @@ import_domains_from_remote_plain_file() {
     download_with_backup download_to_file "$url" "$tmpfile" "$http_proxy_address" 3
 
     if [ $? -ne 0 ] || [ ! -s "$tmpfile" ]; then
+        rm -f "$tmpfile"
         log "Download $url list failed" "error"
         return 1
     fi
@@ -8947,6 +8950,7 @@ import_subnets_from_remote_plain_file() {
     download_with_backup download_to_file "$url" "$tmpfile" "$http_proxy_address" 3
 
     if [ $? -ne 0 ] || [ ! -s "$tmpfile" ]; then
+        rm -f "$tmpfile"
         log "Download $url list failed" "error"
         return 1
     fi
@@ -10202,6 +10206,7 @@ check_server_cure_trial() {
 
 check_server() {
     local section="$1"
+    local target_tag="${2:-}"
     local connection_type proxy_config_type config_path panic_mode sb_pid
 
     if [ -z "$section" ] || ! uci -q get "netshift.$section" > /dev/null 2>&1; then
@@ -10235,7 +10240,11 @@ check_server() {
     fi
 
     local tag
-    tag="$(get_outbound_tag_by_section "$section")"
+    if [ -n "$target_tag" ]; then
+        tag="$target_tag"
+    else
+        tag="$(get_outbound_tag_by_section "$section")"
+    fi
 
     local host="" port="" seen="" depth=0 next_tag=""
     while [ "$depth" -lt 8 ]; do
@@ -10270,30 +10279,40 @@ check_server() {
     '' | *[!0-9]*) delay=0 ;;
     esac
 
+    local leaf_type="" is_udp_only=0
+    leaf_type="$(jq -r --arg tag "$tag" '.outbounds[]? | select(.tag == $tag) | .type // empty' "$config_path" 2> /dev/null)"
+    case "$leaf_type" in
+    hysteria | hysteria2 | hy2 | tuic | wireguard) is_udp_only=1 ;;
+    esac
+
     # TCP connect probe without telnet:// (OpenWrt libcurl has no telnet protocol).
     # curl http://$host_fmt:$port returns time_connect > 0 whenever TCP connects,
-    # even on TLS or non-HTTP ports.
+    # even on TLS or non-HTTP ports. Skip for UDP/QUIC-only protocols.
     local tcp_ok="false" tcp_time="" host_fmt="$host"
-    case "$host" in
-    *:*)
-        host_fmt="${host#[}"
-        host_fmt="[${host_fmt%]}]"
-        ;;
-    esac
-    case "$proxy_config_type" in
-    url | selector | urltest | selector_text | urltest_text | subscription)
-        tcp_time="$(curl -s -o /dev/null --connect-timeout 2 -m 3 -w '%{time_connect}' \
-            "http://$host_fmt:$port" < /dev/null 2> /dev/null)"
-        case "$tcp_time" in
-        "" | 0 | 0.000000 | *[!0-9.]*) tcp_ok="false" ;;
-        *)
-            if awk -v t="$tcp_time" 'BEGIN{exit !(t + 0 > 0)}' 2> /dev/null; then
-                tcp_ok="true"
-            fi
+    if [ "$is_udp_only" -eq 1 ]; then
+        tcp_ok="null"
+    else
+        case "$host" in
+        *:*)
+            host_fmt="${host#[}"
+            host_fmt="[${host_fmt%]}]"
             ;;
         esac
-        ;;
-    esac
+        case "$proxy_config_type" in
+        url | selector | urltest | selector_text | urltest_text | subscription)
+            tcp_time="$(curl -s -o /dev/null --connect-timeout 2 -m 3 -w '%{time_connect}' \
+                "http://$host_fmt:$port" < /dev/null 2> /dev/null)"
+            case "$tcp_time" in
+            "" | 0 | 0.000000 | *[!0-9.]*) tcp_ok="false" ;;
+            *)
+                if awk -v t="$tcp_time" 'BEGIN{exit !(t + 0 > 0)}' 2> /dev/null; then
+                    tcp_ok="true"
+                fi
+                ;;
+            esac
+            ;;
+        esac
+    fi
 
     local cure_fragment_on=0 cure_record_on=0 cure_spoof_on=0 cure_no_mlkem_on=0 cure_spoof_sni=""
     config_get_bool cure_fragment_on "$section" "cure_fragment" 0
@@ -10307,16 +10326,23 @@ check_server() {
     if [ "$delay" -gt 0 ] 2> /dev/null; then
         verdict="works"
         suggestion_code="none"
+    elif [ "$is_udp_only" -eq 1 ]; then
+        verdict="no_answer"
+        suggestion_code="udp_unreachable"
     elif [ "$tcp_ok" = "true" ]; then
         verdict="dpi_block"
         sb_version="$(get_sing_box_version)"
         TRIAL_APPLICABLE="true"
-        if [ "$proxy_config_type" != "outbound" ]; then
+        if [ "$proxy_config_type" != "outbound" ] && [ "${CHECK_SERVER_SKIP_TRIAL:-0}" -ne 1 ]; then
             check_server_cure_trial "$config_path" "$tag" "$cure_fragment_on" "$cure_record_on" "$sb_version"
             trial_tried="$TRIAL_TRIED"
             trial_helped="$TRIAL_HELPED"
             trial_cure="$TRIAL_CURE"
             trial_error_code="$TRIAL_ERROR_CODE"
+        elif [ "$proxy_config_type" != "outbound" ]; then
+            local has_tls=""
+            has_tls="$(jq -r --arg tag "$tag" '.outbounds[]? | select(.tag == $tag) | .tls.enabled // false' "$config_path" 2> /dev/null)"
+            [ "$has_tls" = "true" ] || TRIAL_APPLICABLE="false"
         fi
         if [ "$trial_helped" = "true" ]; then
             case "$trial_cure" in
@@ -10385,8 +10411,81 @@ _check_servers_collect() {
     return 0
 }
 
-# Rewrites the state file atomically.
-_check_servers_save() {
+# Enumerates all unique reachable non-group leaf outbound tags for a section.
+_check_servers_section_leaves() {
+    local config_path="$1"
+    local section="$2"
+    local root_tag
+
+    [ -n "$config_path" ] && [ -r "$config_path" ] || return 0
+    root_tag="$(get_outbound_tag_by_section "$section")"
+    [ -n "$root_tag" ] || return 0
+
+    jq -r --arg root "$root_tag" '
+        (.outbounds // []) as $all
+        | ($all | map({key: .tag, value: .}) | from_entries) as $by_tag
+        | def walk($tag; $seen):
+            if ($tag == "" or ($seen[$tag] // false)) then []
+            else
+              ($seen + {($tag): true}) as $next_seen
+              | ($by_tag[$tag] // null) as $o
+              | if $o == null then []
+                elif (($o.outbounds // []) | length) > 0 then
+                  reduce ($o.outbounds[]) as $child (
+                    {seen: $next_seen, leaves: []};
+                    .seen as $s
+                    | (walk($child; $s)) as $sub
+                    | {
+                        seen: (reduce $sub[] as $x ($s; . + {($x): true})),
+                        leaves: (.leaves + $sub)
+                      }
+                  ) | .leaves
+                elif (($o.server // "") != "") then [$tag]
+                else []
+                end
+            end;
+        walk($root; {})
+        | reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end)
+        | .[]' "$config_path" 2> /dev/null
+}
+
+# Writes <section>\t<leaf_tag> lines to $1 for every active proxy section.
+_check_servers_collect_targets() {
+    local targets_file="$1"
+    local config_path="" section leaves_tmp leaf has_leaf
+
+    config_get config_path "settings" "config_path"
+    : > "$targets_file"
+    leaves_tmp="$(mktemp "${TMPDIR:-/tmp}/netshift-sc-leaves.XXXXXX")" || return 1
+    for section in $CHECK_SERVER_SECTIONS; do
+        _check_servers_section_leaves "$config_path" "$section" > "$leaves_tmp"
+        has_leaf=0
+        while IFS= read -r leaf || [ -n "$leaf" ]; do
+            [ -n "$leaf" ] || continue
+            printf '%s\t%s\n' "$section" "$leaf" >> "$targets_file"
+            has_leaf=1
+        done < "$leaves_tmp"
+        if [ "$has_leaf" -eq 0 ]; then
+            printf '%s\t\n' "$section" >> "$targets_file"
+        fi
+    done
+    rm -f "$leaves_tmp"
+}
+
+# Runs a command while holding the server-check flock (when flock is available).
+_check_servers_with_lock() {
+    if command -v flock > /dev/null 2>&1; then
+        (
+            flock 9 || exit 1
+            "$@"
+        ) 9> "$SERVER_CHECK_LOCK_FILE"
+    else
+        "$@"
+    fi
+}
+
+# Rewrites the state file atomically (caller holds lock).
+_check_servers_save_unlocked() {
     local json="$1"
     local tmp_file
 
@@ -10395,8 +10494,22 @@ _check_servers_save() {
     rm -f "$tmp_file" 2> /dev/null
 }
 
-# 0 while the recorded job is running and its worker is alive.
-check_servers_job_alive() {
+_check_servers_save() {
+    _check_servers_with_lock _check_servers_save_unlocked "$1"
+}
+
+_check_servers_cleanup_trials() {
+    local pid
+    for pid in $(sing_box_pids); do
+        if read_proc_cmdline "$pid" | grep -q '/tmp/netshift-cure-trial\..*/config\.json$'; then
+            kill "$pid" 2> /dev/null
+        fi
+    done
+    rm -rf /tmp/netshift-cure-trial.* 2> /dev/null
+}
+
+# 0 while the recorded job is running and its worker is alive (caller holds lock).
+_check_servers_job_alive_unlocked() {
     local pid
 
     [ -s "$SERVER_CHECK_STATE_FILE" ] || return 1
@@ -10410,18 +10523,20 @@ check_servers_job_alive() {
         return 0
     fi
 
-    _check_servers_save "$(jq -c --argjson now "$(date +%s)" \
+    _check_servers_save_unlocked "$(jq -c --argjson now "$(date +%s)" \
         '. + {running: false, updated_at: $now, message_code: "worker_gone"}' \
         "$SERVER_CHECK_STATE_FILE" 2>/dev/null || echo '{"running":false,"results":[],"message_code":"idle"}')"
     return 1
 }
 
-# `netshift check_servers start`: one job at a time. Launches the detached
-# worker directly and records its real $! PID atomically before returning.
-check_servers_start() {
-    local total now worker_pid state_json
+check_servers_job_alive() {
+    _check_servers_with_lock _check_servers_job_alive_unlocked
+}
 
-    if check_servers_job_alive; then
+_check_servers_start_locked() {
+    local total now worker_pid state_json targets_file
+
+    if _check_servers_job_alive_unlocked; then
         jq -c '. + {started: false, message_code: "already_running"}' "$SERVER_CHECK_STATE_FILE"
         return 0
     fi
@@ -10429,36 +10544,51 @@ check_servers_start() {
     config_load "$NETSHIFT_CONFIG"
     CHECK_SERVER_SECTIONS=""
     foreach_active_section _check_servers_collect
-    total="$(printf '%s' "$CHECK_SERVER_SECTIONS" | wc -w | tr -d ' ')"
+    if [ -z "$(printf '%s' "$CHECK_SERVER_SECTIONS" | tr -d ' ')" ]; then
+        jq -nc '{running: false, started: false, cancelled: false, total: 0, done: 0, results: [],
+                  message_code: "no_sections"}'
+        return 0
+    fi
+
+    targets_file="$(mktemp "${TMPDIR:-/tmp}/netshift-sc-targets.XXXXXX")" || return 1
+    _check_servers_collect_targets "$targets_file"
+    total="$(wc -l < "$targets_file" | tr -d ' ')"
+    rm -f "$targets_file"
     case "$total" in
     '' | *[!0-9]*) total=0 ;;
     esac
     if [ "$total" -eq 0 ]; then
-        jq -nc '{running: false, started: false, total: 0, done: 0, results: [],
+        jq -nc '{running: false, started: false, cancelled: false, total: 0, done: 0, results: [],
                   message_code: "no_sections"}'
         return 0
     fi
 
     now="$(date +%s)"
     if command -v setsid > /dev/null 2>&1; then
-        setsid /bin/sh -c 'exec 1000>&- 2>/dev/null; exec /usr/bin/netshift __check_servers' < /dev/null > /dev/null 2>&1 &
+        setsid /bin/sh -c 'exec 9>&- 1000>&- 2>/dev/null; exec /usr/bin/netshift __check_servers' < /dev/null > /dev/null 2>&1 &
     else
-        /bin/sh -c 'exec 1000>&- 2>/dev/null; exec /usr/bin/netshift __check_servers' < /dev/null > /dev/null 2>&1 &
+        /bin/sh -c 'exec 9>&- 1000>&- 2>/dev/null; exec /usr/bin/netshift __check_servers' < /dev/null > /dev/null 2>&1 &
     fi
     worker_pid=$!
 
     state_json="$(jq -nc --argjson now "$now" --argjson pid "$worker_pid" --argjson total "$total" \
-        '{running: true, started_at: $now, updated_at: $now, pid: $pid,
+        '{running: true, cancelled: false, started_at: $now, updated_at: $now, pid: $pid,
           total: $total, done: 0, results: [], message_code: "checking"}')"
-    _check_servers_save "$state_json"
+    _check_servers_save_unlocked "$state_json"
 
     printf '%s\n' "$state_json" | jq -c '. + {started: true}'
+}
+
+# `netshift check_servers start`: one job at a time under flock. Launches the
+# detached worker directly and records its real $! PID atomically before returning.
+check_servers_start() {
+    _check_servers_with_lock _check_servers_start_locked
 }
 
 # `netshift check_servers report`: the current state, stale-running purged.
 check_servers_report() {
     if [ ! -s "$SERVER_CHECK_STATE_FILE" ]; then
-        jq -nc '{running: false, total: 0, done: 0, results: [],
+        jq -nc '{running: false, cancelled: false, total: 0, done: 0, results: [],
                   message_code: "idle"}'
         return 0
     fi
@@ -10466,76 +10596,196 @@ check_servers_report() {
     cat "$SERVER_CHECK_STATE_FILE"
 }
 
+_check_servers_stop_locked() {
+    local pid now
+
+    if [ ! -s "$SERVER_CHECK_STATE_FILE" ]; then
+        jq -nc '{running: false, cancelled: false, total: 0, done: 0, results: [],
+                  message_code: "idle"}'
+        return 0
+    fi
+
+    if jq -e '.running == true' "$SERVER_CHECK_STATE_FILE" > /dev/null 2>&1; then
+        pid="$(jq -r '.pid // 0' "$SERVER_CHECK_STATE_FILE" 2>/dev/null)"
+        case "$pid" in
+        "" | *[!0-9]*) pid=0 ;;
+        esac
+        if [ "$pid" -gt 0 ]; then
+            kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+            sleep 1
+            kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null
+        fi
+        _check_servers_cleanup_trials
+        now="$(date +%s)"
+        _check_servers_save_unlocked "$(jq -c --argjson now "$now" \
+            '.running = false | .cancelled = true | .updated_at = $now | .message_code = "cancelled"' \
+            "$SERVER_CHECK_STATE_FILE" 2>/dev/null || \
+            jq -nc --argjson now "$now" \
+                '{running: false, cancelled: true, updated_at: $now, total: 0, done: 0, results: [], message_code: "cancelled"}')"
+    fi
+    cat "$SERVER_CHECK_STATE_FILE"
+}
+
+# `netshift check_servers stop`: cancels a running job cleanly.
+check_servers_stop() {
+    _check_servers_with_lock _check_servers_stop_locked
+}
+
+_check_servers_append_result_locked() {
+    local result="$1"
+    local now json
+
+    now="$(date +%s)"
+    json="$(cat "$SERVER_CHECK_STATE_FILE" 2>/dev/null)"
+    _check_servers_save_unlocked "$(printf '%s' "$json" | jq -c --argjson now "$now" --argjson result "$result" \
+        '.updated_at = $now | .done = (.done + 1) | .results += [$result]' 2>/dev/null || \
+        jq -nc --argjson now "$now" --argjson result "$result" \
+            '{running: true, cancelled: false, updated_at: $now, done: 1, results: [$result], message_code: "checking"}')"
+}
+
+_check_servers_worker_init_locked() {
+    local pid="$1" total="$2" now="$3"
+
+    _check_servers_save_unlocked "$(jq -c --argjson pid "$pid" --argjson total "$total" --argjson now "$now" \
+        '.running = true | .cancelled = false | .pid = $pid | .total = $total | .done = 0 | .results = [] | .updated_at = $now | .message_code = "checking"' \
+        "$SERVER_CHECK_STATE_FILE" 2>/dev/null || \
+        jq -nc --argjson pid "$pid" --argjson total "$total" --argjson now "$now" \
+            '{running: true, cancelled: false, started_at: $now, updated_at: $now, pid: $pid, total: $total, done: 0, results: [], message_code: "checking"}')"
+}
+
+_check_servers_worker_done_locked() {
+    local now="$1"
+
+    _check_servers_save_unlocked "$(jq -c --argjson now "$now" \
+        '.running = false | .updated_at = $now | .message_code = "done"' \
+        "$SERVER_CHECK_STATE_FILE" 2>/dev/null || \
+        jq -nc --argjson now "$now" \
+            '{running: false, cancelled: false, updated_at: $now, total: 0, done: 0, results: [], message_code: "done"}')"
+}
+
 # Hidden subcommand __check_servers: the worker itself.
 check_servers_worker() {
-    local section budget result tmp_file cpid waited pid now
-    local json total
+    local work_dir targets_file total now budget concurrency skip_trial=0
+    local s max_slots active=0 eof=0 tab sec tag pid ts out_file result
 
     config_load "$NETSHIFT_CONFIG"
     CHECK_SERVER_SECTIONS=""
     foreach_active_section _check_servers_collect
     if [ -z "$(printf '%s' "$CHECK_SERVER_SECTIONS" | tr -d ' ')" ]; then
-        _check_servers_save "$(jq -nc '{running: false, total: 0, done: 0, results: [],
+        _check_servers_save "$(jq -nc '{running: false, cancelled: false, total: 0, done: 0, results: [],
             message_code: "no_sections"}')"
         return 0
     fi
 
-    total="$(printf '%s' "$CHECK_SERVER_SECTIONS" | wc -w | tr -d ' ')"
+    work_dir="$(mktemp -d "${TMPDIR:-/tmp}/netshift-server-check.XXXXXX")" || return 1
+    targets_file="$work_dir/targets"
+    _check_servers_collect_targets "$targets_file"
+    total="$(wc -l < "$targets_file" | tr -d ' ')"
     case "$total" in
     '' | *[!0-9]*) total=0 ;;
     esac
+    if [ "$total" -eq 0 ]; then
+        rm -rf "$work_dir"
+        _check_servers_save "$(jq -nc '{running: false, cancelled: false, total: 0, done: 0, results: [],
+            message_code: "no_sections"}')"
+        return 0
+    fi
+
     now="$(date +%s)"
-    _check_servers_save "$(jq -c --argjson pid $$ --argjson total "$total" --argjson now "$now" \
-        '.running = true | .pid = $pid | .total = $total | .done = 0 | .results = [] | .updated_at = $now | .message_code = "checking"' \
-        "$SERVER_CHECK_STATE_FILE" 2>/dev/null || \
-        jq -nc --argjson pid $$ --argjson total "$total" --argjson now "$now" \
-            '{running: true, started_at: $now, updated_at: $now, pid: $pid, total: $total, done: 0, results: [], message_code: "checking"}')"
+    _check_servers_with_lock _check_servers_worker_init_locked "$$" "$total" "$now"
 
-    budget="$SERVER_CHECK_SECTION_BUDGET_SECONDS"
-    for section in $CHECK_SERVER_SECTIONS; do
-        tmp_file="$(mktemp)"
-        (check_server "$section" > "$tmp_file" 2> /dev/null) &
-        cpid=$!
-        waited=0
-        while kill -0 "$cpid" 2> /dev/null && [ "$waited" -lt "$budget" ]; do
-            sleep 1
-            waited=$((waited + 1))
-        done
-        if kill -0 "$cpid" 2> /dev/null; then
-            kill "$cpid" 2> /dev/null
-            wait "$cpid" 2> /dev/null
-            for pid in $(sing_box_pids); do
-                if read_proc_cmdline "$pid" | grep -q '/tmp/netshift-cure-trial\..*/config\.json$'; then
-                    kill "$pid" 2> /dev/null
-                fi
-            done
-            rm -rf /tmp/netshift-cure-trial.* 2> /dev/null
-            result="$(jq -nc --arg section "$section" \
-                '{section: $section, verdict: "timeout", suggestion_code: "timeout"}')"
-        else
-            wait "$cpid" 2> /dev/null
-            result="$(cat "$tmp_file" 2> /dev/null)"
-        fi
-        rm -f "$tmp_file"
+    budget="${SERVER_CHECK_SECTION_BUDGET_SECONDS:-25}"
+    concurrency="${SERVER_CHECK_CONCURRENCY:-6}"
+    [ "$concurrency" -ge 1 ] 2> /dev/null || concurrency=1
+    [ "$total" -gt 1 ] && skip_trial=1
+    max_slots="$concurrency"
+    [ "$total" -lt "$max_slots" ] && max_slots="$total"
 
-        if ! printf '%s' "$result" | jq -e . > /dev/null 2>&1; then
-            result="$(jq -nc --arg section "$section" \
-                '{section: $section, error_code: "no_result"}')"
-        fi
-
-        json="$(cat "$SERVER_CHECK_STATE_FILE" 2>/dev/null)"
-        _check_servers_save "$(printf '%s' "$json" | jq -c --argjson now "$(date +%s)" --argjson result "$result" \
-            '.updated_at = $now | .done = (.done + 1) | .results += [$result]' 2>/dev/null || \
-            jq -nc --argjson now "$(date +%s)" --argjson result "$result" \
-                '{running: true, updated_at: $now, done: 1, results: [$result], message_code: "checking"}')"
+    s=1
+    while [ "$s" -le "$max_slots" ]; do
+        eval "slot_pid_${s}="
+        s=$((s + 1))
     done
 
+    trap '
+        s=1
+        while [ "$s" -le "$max_slots" ]; do
+            eval "pid=\$slot_pid_${s}"
+            [ -n "$pid" ] && kill "$pid" 2>/dev/null
+            s=$((s + 1))
+        done
+        _check_servers_cleanup_trials
+        rm -rf "$work_dir"
+        exit 0
+    ' INT TERM EXIT
+
+    tab="$(printf '\t')"
+    exec 3< "$targets_file"
+
+    while [ "$eof" -eq 0 ] || [ "$active" -gt 0 ]; do
+        s=1
+        while [ "$s" -le "$max_slots" ] && [ "$eof" -eq 0 ]; do
+            eval "pid=\$slot_pid_${s}"
+            if [ -z "$pid" ]; then
+                if IFS="$tab" read -r sec tag <&3; then
+                    out_file="$work_dir/out.$s"
+                    : > "$out_file"
+                    (CHECK_SERVER_SKIP_TRIAL="$skip_trial" check_server "$sec" "$tag" > "$out_file" 2> /dev/null) &
+                    eval "slot_pid_${s}=$!"
+                    eval "slot_sec_${s}=\"\$sec\""
+                    eval "slot_tag_${s}=\"\$tag\""
+                    eval "slot_ts_${s}=$(date +%s)"
+                    active=$((active + 1))
+                else
+                    eof=1
+                fi
+            fi
+            s=$((s + 1))
+        done
+
+        [ "$active" -gt 0 ] || break
+        sleep 1
+        now="$(date +%s)"
+
+        s=1
+        while [ "$s" -le "$max_slots" ]; do
+            eval "pid=\$slot_pid_${s}"
+            if [ -n "$pid" ]; then
+                eval "sec=\$slot_sec_${s}"
+                eval "tag=\$slot_tag_${s}"
+                eval "ts=\$slot_ts_${s}"
+                out_file="$work_dir/out.$s"
+                if ! kill -0 "$pid" 2> /dev/null; then
+                    wait "$pid" 2> /dev/null
+                    result="$(cat "$out_file" 2> /dev/null)"
+                    if ! printf '%s' "$result" | jq -e . > /dev/null 2>&1; then
+                        result="$(jq -nc --arg section "$sec" --arg outbound "$tag" \
+                            '{section: $section, error_code: "no_result"} + (if $outbound == "" then {} else {outbound: $outbound} end)')"
+                    fi
+                    _check_servers_with_lock _check_servers_append_result_locked "$result"
+                    eval "slot_pid_${s}="
+                    active=$((active - 1))
+                elif [ "$((now - ts))" -ge "$budget" ]; then
+                    kill "$pid" 2> /dev/null
+                    wait "$pid" 2> /dev/null
+                    [ "$skip_trial" -eq 0 ] && _check_servers_cleanup_trials
+                    result="$(jq -nc --arg section "$sec" --arg outbound "$tag" \
+                        '{section: $section, verdict: "timeout", suggestion_code: "timeout"} + (if $outbound == "" then {} else {outbound: $outbound} end)')"
+                    _check_servers_with_lock _check_servers_append_result_locked "$result"
+                    eval "slot_pid_${s}="
+                    active=$((active - 1))
+                fi
+            fi
+            s=$((s + 1))
+        done
+    done
+
+    exec 3<&-
+    trap - INT TERM EXIT
+    rm -rf "$work_dir"
+
     now="$(date +%s)"
-    _check_servers_save "$(jq -c --argjson now "$now" \
-        '.running = false | .updated_at = $now | .message_code = "done"' \
-        "$SERVER_CHECK_STATE_FILE" 2>/dev/null || \
-        jq -nc --argjson now "$now" \
-            '{running: false, updated_at: $now, total: 0, done: 0, results: [], message_code: "done"}')"
+    _check_servers_with_lock _check_servers_worker_done_locked "$now"
 }
 
 # The member a group currently uses (Clash API /proxies/<tag>.now).
@@ -10651,7 +10901,7 @@ check_environment() {
 # Usage:
 #   clash_api get_proxies
 #   clash_api get_proxy_latency <proxy_tag> [timeout] [section]
-#   clash_api get_group_latency <group_tag> [timeout]
+#   clash_api get_group_latency <group_tag> [timeout] [section]
 #   clash_api set_group_proxy <group_tag> <proxy_tag>
 #######################################
 
@@ -10664,7 +10914,7 @@ clash_api() {
     fi
     CLASH_URL="$clash_api_controller_address:$SB_CLASH_API_CONTROLLER_PORT"
     config_get TEST_URL "settings" "latency_test_url" "$LATENCY_TEST_URL_DEFAULT"
-    if [ "$action" = "get_proxy_latency" ]; then
+    if [ "$action" = "get_proxy_latency" ] || [ "$action" = "get_group_latency" ]; then
         case "${4:-}" in
         "" | *[!A-Za-z0-9_]*) ;;
         *)
@@ -10730,8 +10980,13 @@ clash_api() {
         fi
 
         encoded_group_tag=$(printf '%s' "$group_tag" | jq -sRr @uri)
+        local max_time_s
+        case "$timeout" in
+        '' | *[!0-9]*) max_time_s=7 ;;
+        *) max_time_s=$(( (timeout + 1999) / 1000 + 2 )) ;;
+        esac
 
-        curl -G -s "$CLASH_URL/group/$encoded_group_tag/delay" \
+        curl -G -s --max-time "$max_time_s" "$CLASH_URL/group/$encoded_group_tag/delay" \
             --header "$auth_header" \
             --data-urlencode "url=$TEST_URL" \
             --data-urlencode "timeout=$timeout" | jq .
@@ -11394,9 +11649,10 @@ Available commands:
     check_environment       Flow offloading, clock and IPv6 facts that affect the redirect
     check_route <host|ip> [source-ip]
                             Show which section, DNS server or block handles a domain or IP
-    check_server <section>  Verdict of a section's server: works / dpi_block / no_answer
-    check_servers <start|report>
-                            Start or report the background check of every proxy section
+    check_server <section> [outbound]
+                            Verdict of a section's server: works / dpi_block / no_answer
+    check_servers <start|report|stop>
+                            Start, report, or stop the background check of proxy servers
     get_wan_addresses       Print the WAN addresses and the EDNS Client Subnet each one gives as JSON
     get_lan_info            Print the LAN subnets and static DHCP leases as JSON
     dhcp_host_set <mac> <ip> [name]
@@ -11514,14 +11770,15 @@ check_fakeip)
     check_fakeip
     ;;
 check_server)
-    check_server "${2:-}"
+    check_server "${2:-}" "${3:-}"
     ;;
 check_servers)
     case "${2:-}" in
     start) check_servers_start ;;
     report | "") check_servers_report ;;
+    stop) check_servers_stop ;;
     *)
-        echo '{"error":"use start or report"}'
+        echo '{"error":"use start, report, or stop"}'
         exit 1
         ;;
     esac

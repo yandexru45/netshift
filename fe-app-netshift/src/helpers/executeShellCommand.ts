@@ -48,6 +48,7 @@ const READ_CLASH_COMMANDS = new Set([
   'get_proxies',
   'get_connections',
   'get_proxy_latency',
+  'get_group_latency',
   'ui_status',
 ]);
 

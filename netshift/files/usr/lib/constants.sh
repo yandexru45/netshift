@@ -555,6 +555,8 @@ AUTO_UPDATE_TIME_DEFAULT="04:30"
 # section's check may take before it is marked timed out, and the port range the
 # one-shot cure-trial instances listen on.
 SERVER_CHECK_STATE_FILE="/tmp/netshift-server-check.json"
+SERVER_CHECK_LOCK_FILE="/tmp/netshift-server-check.lock"
+SERVER_CHECK_CONCURRENCY=6
 SERVER_CHECK_SECTION_BUDGET_SECONDS=25
 SERVER_CHECK_TRIAL_PORT_BASE=16480
 SERVER_CHECK_TRIAL_PORT_SPAN=200

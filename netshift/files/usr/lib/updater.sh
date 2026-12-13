@@ -1332,10 +1332,13 @@ _updates_install_sing_box_extended_locked() {
     fi
 
     out="/tmp/netshift-sbext-result.$$"
+    # shellcheck disable=SC2064
+    trap "rm -f '$out' 2>/dev/null" EXIT INT TERM
     _updates_install_sing_box_extended_core >"$out" 2>/dev/null
     rc=$?
     json="$(cat "$out" 2>/dev/null)"
     rm -f "$out" 2>/dev/null
+    trap - EXIT INT TERM
 
     updates_restore_after_swap
 
@@ -1682,10 +1685,13 @@ _updates_install_sing_box_stable_locked() {
     fi
 
     out="/tmp/netshift-sbstable-result.$$"
+    # shellcheck disable=SC2064
+    trap "rm -f '$out' 2>/dev/null" EXIT INT TERM
     _updates_install_sing_box_stable_core >"$out" 2>/dev/null
     rc=$?
     json="$(cat "$out" 2>/dev/null)"
     rm -f "$out" 2>/dev/null
+    trap - EXIT INT TERM
 
     updates_restore_after_swap
 
@@ -2399,10 +2405,13 @@ _updates_install_sing_box_lite_locked() {
     fi
 
     out="/tmp/netshift-sblite-result.$$"
+    # shellcheck disable=SC2064
+    trap "rm -f '$out' 2>/dev/null" EXIT INT TERM
     _updates_install_sing_box_lite_core >"$out" 2>/dev/null
     rc=$?
     json="$(cat "$out" 2>/dev/null)"
     rm -f "$out" 2>/dev/null
+    trap - EXIT INT TERM
 
     updates_restore_after_swap
 
@@ -2923,10 +2932,13 @@ _updates_self_update_netshift_locked() {
     fi
 
     out="/tmp/netshift-selfupdate-result.$$"
+    # shellcheck disable=SC2064
+    trap "rm -f '$out' 2>/dev/null" EXIT INT TERM
     _updates_self_update_netshift_core >"$out" 2>/dev/null
     rc=$?
     json="$(cat "$out" 2>/dev/null)"
     rm -f "$out" 2>/dev/null
+    trap - EXIT INT TERM
 
     updates_restore_after_swap
 

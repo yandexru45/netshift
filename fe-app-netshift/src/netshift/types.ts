@@ -390,7 +390,7 @@ export namespace NetShift {
     server?: string;
     port?: number;
     delay_ms?: number;
-    tcp_ok?: boolean;
+    tcp_ok?: boolean | null;
     verdict?: 'works' | 'dpi_block' | 'no_answer';
     suggestion_code?: string;
     cure?: {
@@ -418,6 +418,7 @@ export namespace NetShift {
     running: boolean;
     // Set by `start`: a run was started (an already-running job answers false).
     started?: boolean;
+    cancelled?: boolean;
     started_at?: number;
     updated_at?: number;
     pid?: number;
