@@ -1,4 +1,5 @@
 import { ValidationResult } from './types';
+import { splitHostPort, stripUrlFragment } from './proxyUrlUtils';
 
 export function validateTrojanUrl(url: string): ValidationResult {
   try {
@@ -9,7 +10,7 @@ export function validateTrojanUrl(url: string): ValidationResult {
       };
     }
 
-    if (!url || /\s/.test(url)) {
+    if (!url || /\s/.test(stripUrlFragment(url))) {
       return {
         valid: false,
         message: _('Invalid Trojan URL: must not contain spaces'),
@@ -37,7 +38,7 @@ export function validateTrojanUrl(url: string): ValidationResult {
         message: 'Invalid Trojan URL: missing hostname and port',
       };
 
-    const [host, port] = hostPortPart.split(':');
+    const { host, port } = splitHostPort(hostPortPart);
 
     if (!host)
       return { valid: false, message: 'Invalid Trojan URL: missing hostname' };

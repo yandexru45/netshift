@@ -1,4 +1,5 @@
 import { ValidationResult } from './types';
+import { splitHostPort, stripUrlFragment } from './proxyUrlUtils';
 
 // TODO refactor current validation and add tests
 export function validateShadowsocksUrl(url: string): ValidationResult {
@@ -10,7 +11,7 @@ export function validateShadowsocksUrl(url: string): ValidationResult {
   }
 
   try {
-    if (!url || /\s/.test(url)) {
+    if (!url || /\s/.test(stripUrlFragment(url))) {
       return {
         valid: false,
         message: _('Invalid Shadowsocks URL: must not contain spaces'),
@@ -59,7 +60,7 @@ export function validateShadowsocksUrl(url: string): ValidationResult {
       };
     }
 
-    const [server, portAndRest] = serverPart.split(':');
+    const { host: server, port: portAndRest } = splitHostPort(serverPart);
 
     if (!server) {
       return {

@@ -276,6 +276,11 @@ function buildDevices(sectionsSection, settingsSection) {
     });
   };
 
+  const canManage =
+    typeof L !== "undefined" && typeof L.hasViewPermission === "function"
+      ? L.hasViewPermission()
+      : true;
+
   const dhcpCell = (device) => {
     if (!device.mac) {
       return E("td", { class: "td", "data-title": _("DHCP lease") }, ["-"]);
@@ -289,16 +294,39 @@ function buildDevices(sectionsSection, settingsSection) {
       }
 
       return E("td", { class: "td", "data-title": _("DHCP lease") }, [
-        E("span", {}, _("Dynamic") + " "),
-        E("button", { class: "btn cbi-button", click: () => editLease(device, null) }, _("Pin address")),
+        E("span", {}, _("Dynamic") + (canManage ? " " : "")),
+        ...(canManage
+          ? [
+              E(
+                "button",
+                { class: "btn cbi-button", click: () => editLease(device, null) },
+                _("Pin address"),
+              ),
+            ]
+          : []),
       ]);
     }
 
     return E("td", { class: "td", "data-title": _("DHCP lease") }, [
-      E("span", {}, _("Static") + " "),
-      E("button", { class: "btn cbi-button", click: () => editLease(device, lease) }, _("Edit")),
-      " ",
-      E("button", { class: "btn cbi-button-negative", click: () => releaseLease(device) }, _("Release")),
+      E("span", {}, _("Static") + (canManage ? " " : "")),
+      ...(canManage
+        ? [
+            E(
+              "button",
+              { class: "btn cbi-button", click: () => editLease(device, lease) },
+              _("Edit"),
+            ),
+            " ",
+            E(
+              "button",
+              {
+                class: "btn cbi-button-negative",
+                click: () => releaseLease(device),
+              },
+              _("Release"),
+            ),
+          ]
+        : []),
     ]);
   };
 

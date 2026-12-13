@@ -235,7 +235,7 @@ def vmess_convert($line; $opt):
                | {enabled: true}
                  + (if $sn != "" then {server_name: $sn} else {} end)
                  + (if $alpn != "" then {alpn: ($alpn | split(","))} else {} end)
-                 + (if $fp != "" then {utls: {enabled: true, fingerprint: $fp}} else {} end)
+                 + (if $fp != "" and $opt.utls then {utls: {enabled: true, fingerprint: $fp}} else {} end)
              else {} end) as $tlsb
             | {s: "ok", name: $name,
                ob: ({type: "vmess", server: $server, server_port: ($port | tonumber), uuid: $uuid, security: (if $scy != "" then $scy else "auto" end)}
@@ -315,7 +315,7 @@ def convert($opt):
         # the password after it (all of it without a ":" too)
         ($userinfo | split(":")) as $up
         | (if $userinfo == "" then "" else $up[0] end) as $user
-        | (if $userinfo == "" then "" elif ($up | length) > 1 then ($up[1:] | join(":")) else $userinfo end) as $pass
+        | (if $userinfo == "" then "" elif ($up | length) > 1 then ($up[1:] | join(":")) else "" end) as $pass
         | {s: "ok", name: $name,
            ob: ({type: "socks", server: $host, server_port: ($port | tonumber), version: "5"}
                 + (if $user != "" then {username: $user} else {} end)

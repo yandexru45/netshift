@@ -1317,7 +1317,7 @@ updates_install_sing_box_extended() {
 }
 
 _updates_install_sing_box_extended_locked() {
-    local rc out json
+    local rc out json was_redirect_down
 
     UPDATES_HEAL_RESOLV_REPLACED=0
     UPDATES_HEAL_REDIRECT_DOWN=0
@@ -1333,14 +1333,20 @@ _updates_install_sing_box_extended_locked() {
 
     out="/tmp/netshift-sbext-result.$$"
     # shellcheck disable=SC2064
-    trap "rm -f '$out' 2>/dev/null" EXIT INT TERM
+    trap "rm -f '$out' 2>/dev/null" EXIT
+    # shellcheck disable=SC2064
+    trap "rm -f '$out' 2>/dev/null; updates_restore_after_swap; exit 130" INT
+    # shellcheck disable=SC2064
+    trap "rm -f '$out' 2>/dev/null; updates_restore_after_swap; exit 143" TERM
     _updates_install_sing_box_extended_core >"$out" 2>/dev/null
     rc=$?
     json="$(cat "$out" 2>/dev/null)"
     rm -f "$out" 2>/dev/null
     trap - EXIT INT TERM
 
+    was_redirect_down="$UPDATES_HEAL_REDIRECT_DOWN"
     updates_restore_after_swap
+    [ "$rc" -eq 0 ] && [ "$was_redirect_down" -eq 0 ] && updates_restart_netshift
 
     [ -n "$json" ] && printf '%s\n' "$json"
     return "$rc"
@@ -1646,8 +1652,9 @@ _updates_install_sing_box_extended_core() {
         ;;
     esac
 
+    updates_lite_remove_artifacts
+    updates_pin_sing_box_pkg
     rm -rf "$tmp_dir"
-    updates_restart_netshift
     updates_log "Installed sing-box-extended $new_version"
     echo "{\"success\":true,\"version\":\"$new_version\"}"
     return 0
@@ -1670,7 +1677,7 @@ updates_install_sing_box_stable() {
 }
 
 _updates_install_sing_box_stable_locked() {
-    local rc out json
+    local rc out json was_redirect_down
 
     UPDATES_HEAL_RESOLV_REPLACED=0
     UPDATES_HEAL_REDIRECT_DOWN=0
@@ -1686,14 +1693,20 @@ _updates_install_sing_box_stable_locked() {
 
     out="/tmp/netshift-sbstable-result.$$"
     # shellcheck disable=SC2064
-    trap "rm -f '$out' 2>/dev/null" EXIT INT TERM
+    trap "rm -f '$out' 2>/dev/null" EXIT
+    # shellcheck disable=SC2064
+    trap "rm -f '$out' 2>/dev/null; updates_restore_after_swap; exit 130" INT
+    # shellcheck disable=SC2064
+    trap "rm -f '$out' 2>/dev/null; updates_restore_after_swap; exit 143" TERM
     _updates_install_sing_box_stable_core >"$out" 2>/dev/null
     rc=$?
     json="$(cat "$out" 2>/dev/null)"
     rm -f "$out" 2>/dev/null
     trap - EXIT INT TERM
 
+    was_redirect_down="$UPDATES_HEAL_REDIRECT_DOWN"
     updates_restore_after_swap
+    [ "$rc" -eq 0 ] && [ "$was_redirect_down" -eq 0 ] && updates_restart_netshift
 
     [ -n "$json" ] && printf '%s\n' "$json"
     return "$rc"
@@ -1769,7 +1782,7 @@ updates_stable_result_json() {
 }
 
 _updates_install_sing_box_stable_core() {
-    local new_version installed=1 world_entry
+    local new_version installed=1 world_entry had_pin=0
     local tmp_dir backup_binary="" backup_cronet=""
     local backup_binary_size="" backup_cronet_size=""
 
@@ -1829,8 +1842,14 @@ _updates_install_sing_box_stable_core() {
         updates_lite_remove_artifacts
     fi
 
+    if [ -f "$NETSHIFT_SING_BOX_PIN_FILE" ]; then
+        had_pin=1
+        updates_unpin_sing_box_pkg
+    fi
+
     if command -v apk >/dev/null 2>&1; then
         world_entry="$(updates_apk_world_entry sing-box)"
+        [ "$had_pin" -eq 0 ] || world_entry=""
         updates_log "Updating apk package lists"
         apk update </dev/null >/dev/null 2>&1 || true
         updates_log "Installing stable sing-box via apk"
@@ -1868,6 +1887,7 @@ _updates_install_sing_box_stable_core() {
         # binary). Restore the tmpfs backup so a working core remains.
         updates_stable_rollback "$backup_binary" "$backup_cronet" "$backup_binary_size" "$backup_cronet_size"
         updates_lite_restore_artifacts "$tmp_dir"
+        [ "$had_pin" -eq 1 ] && updates_pin_sing_box_pkg
         rm -rf "$tmp_dir"
         updates_log "Failed to install stable sing-box via package manager; previous binary restored" "error"
         updates_stable_result_json false message "Failed to install stable sing-box (package manager error); previous binary restored"
@@ -1881,6 +1901,7 @@ _updates_install_sing_box_stable_core() {
     if [ -z "$new_version" ]; then
         updates_stable_rollback "$backup_binary" "$backup_cronet" "$backup_binary_size" "$backup_cronet_size"
         updates_lite_restore_artifacts "$tmp_dir"
+        [ "$had_pin" -eq 1 ] && updates_pin_sing_box_pkg
         rm -rf "$tmp_dir"
         updates_log "Stable install reported success but no runnable sing-box is in place; previous binary restored" "error"
         updates_stable_result_json false message "No runnable sing-box after the install (previous binary restored)"
@@ -1889,6 +1910,7 @@ _updates_install_sing_box_stable_core() {
     if is_sing_box_extended "$new_version"; then
         updates_stable_rollback "$backup_binary" "$backup_cronet" "$backup_binary_size" "$backup_cronet_size"
         updates_lite_restore_artifacts "$tmp_dir"
+        [ "$had_pin" -eq 1 ] && updates_pin_sing_box_pkg
         rm -rf "$tmp_dir"
         updates_log "Stable install reported success but sing-box is still extended ($new_version); previous binary restored" "error"
         updates_stable_result_json false message "sing-box is still the extended build after install; rollback did not take effect (previous binary restored)"
@@ -1905,8 +1927,9 @@ _updates_install_sing_box_stable_core() {
     # Drop the backup only now that the install is confirmed good, and before
     # the restart regenerates and checks the sing-box config: the backup is a
     # full copy of the extended binary held in RAM (tmpfs).
+    updates_lite_remove_artifacts
+    rm -f "$NETSHIFT_SING_BOX_PIN_FILE" 2>/dev/null || true
     rm -rf "$tmp_dir"
-    updates_restart_netshift
     updates_log "Stable sing-box installed: ${new_version:-unknown}"
     # A world warning does not make this a failed install: the core did switch.
     # It still has to reach the user, not just the log.
@@ -1995,7 +2018,148 @@ updates_apk_settle_sing_box_world() {
     return 0
 }
 
-# Reinstalls sing-box from its package file in the configured feeds, for when
+# Reads the installed version of package $1 offline from apk's installed db.
+updates_apk_installed_version() {
+    local pkg_name="${1:-sing-box}"
+
+    [ -f "$UPDATES_APK_INSTALLED_DB" ] || return 0
+    awk -v p="$pkg_name" '
+        /^P:/ { f = (substr($0, 3) == p) }
+        f && /^V:/ { print substr($0, 3); exit }
+    ' "$UPDATES_APK_INSTALLED_DB" 2>/dev/null
+}
+
+# Pins sing-box at its installed package version (apk) or hold status (opkg) so
+# `apk upgrade` / `opkg upgrade` cannot silently overwrite extended/extended-lite
+# with stock sing-box. Records NetShift's own pin in NETSHIFT_SING_BOX_PIN_FILE.
+updates_pin_sing_box_pkg() {
+    local ver world_sb marker
+
+    if updates_pkg_is_apk; then
+        case "$(updates_apk_world_entry netshift)" in
+        "" | '!'*) return 0 ;;
+        esac
+
+        world_sb="$(updates_apk_world_entry sing-box)"
+        marker="$(cat "$NETSHIFT_SING_BOX_PIN_FILE" 2>/dev/null || true)"
+        if [ -n "$world_sb" ] && [ "$marker" != "apk:$world_sb" ]; then
+            return 0
+        fi
+
+        ver="$(updates_apk_installed_version sing-box)"
+        [ -n "$ver" ] || return 0
+
+        if apk add --no-network "sing-box=$ver" </dev/null >/dev/null 2>&1; then
+            mkdir -p "${NETSHIFT_SING_BOX_PIN_FILE%/*}" 2>/dev/null || true
+            printf 'apk:sing-box=%s\n' "$ver" > "$NETSHIFT_SING_BOX_PIN_FILE" 2>/dev/null || true
+        fi
+        return 0
+    fi
+
+    if command -v opkg >/dev/null 2>&1; then
+        if opkg status sing-box 2>/dev/null | grep -q 'Status:.*hold'; then
+            return 0
+        fi
+        if opkg flag hold sing-box </dev/null >/dev/null 2>&1; then
+            mkdir -p "${NETSHIFT_SING_BOX_PIN_FILE%/*}" 2>/dev/null || true
+            printf 'opkg:hold\n' > "$NETSHIFT_SING_BOX_PIN_FILE" 2>/dev/null || true
+        fi
+    fi
+    return 0
+}
+
+# Removes a sing-box package pin/hold that NetShift itself recorded in
+# NETSHIFT_SING_BOX_PIN_FILE, leaving any pre-existing user pins untouched.
+updates_unpin_sing_box_pkg() {
+    local marker world_sb
+
+    [ -f "$NETSHIFT_SING_BOX_PIN_FILE" ] || return 0
+    marker="$(cat "$NETSHIFT_SING_BOX_PIN_FILE" 2>/dev/null || true)"
+
+    case "$marker" in
+    apk:sing-box=*)
+        if updates_pkg_is_apk; then
+            case "$(updates_apk_world_entry netshift)" in
+            "" | '!'*) ;;
+            *)
+                world_sb="$(updates_apk_world_entry sing-box)"
+                if [ "$world_sb" = "${marker#apk:}" ]; then
+                    apk del --no-network sing-box </dev/null >/dev/null 2>&1 || true
+                    [ -x /etc/init.d/netshift ] || updates_log "Unpin: 'apk del --no-network sing-box' removed NetShift" "error"
+                fi
+                ;;
+            esac
+        fi
+        ;;
+    opkg:hold)
+        if command -v opkg >/dev/null 2>&1; then
+            opkg flag ok sing-box </dev/null >/dev/null 2>&1 || true
+        fi
+        ;;
+    esac
+
+    rm -f "$NETSHIFT_SING_BOX_PIN_FILE" 2>/dev/null || true
+    return 0
+}
+
+# Fast, offline, idempotent guard called on startup: ensures an already-installed
+# extended or extended-lite core is pinned against apk/opkg upgrades.
+updates_ensure_sing_box_pin() {
+    local variant marker world_sb
+
+    variant="$(get_sing_box_variant 2>/dev/null || true)"
+    case "$variant" in
+    extended | extended_lite) ;;
+    *) return 0 ;;
+    esac
+
+    if [ -f "$NETSHIFT_SING_BOX_PIN_FILE" ]; then
+        marker="$(cat "$NETSHIFT_SING_BOX_PIN_FILE" 2>/dev/null || true)"
+        if updates_pkg_is_apk; then
+            world_sb="$(updates_apk_world_entry sing-box)"
+            [ -n "$world_sb" ] && [ "$marker" = "apk:$world_sb" ] && return 0
+        elif command -v opkg >/dev/null 2>&1; then
+            opkg status sing-box 2>/dev/null | grep -q 'Status:.*hold' && return 0
+        fi
+    fi
+
+    updates_pin_sing_box_pkg
+}
+
+# Strips build-hash pins ("pkg><Q1...") left in /etc/apk/world by `apk add <file>`
+# for the given packages, keeping them as bare unpinned world entries so future
+# `apk upgrade` runs work.
+updates_apk_clear_pkg_hash_pins() {
+    local tmp_world changed=0 line pkg stripped
+
+    [ -f "$UPDATES_APK_WORLD" ] || return 0
+    tmp_world="${UPDATES_APK_WORLD}.tmp.$$"
+    : > "$tmp_world" 2>/dev/null || return 0
+
+    while IFS= read -r line || [ -n "$line" ]; do
+        stripped="$line"
+        for pkg in "$@"; do
+            case "$line" in
+            "$pkg><"*)
+                stripped="$pkg"
+                changed=1
+                break
+                ;;
+            esac
+        done
+        printf '%s\n' "$stripped" >> "$tmp_world" 2>/dev/null || {
+            rm -f "$tmp_world" 2>/dev/null
+            return 1
+        }
+    done < "$UPDATES_APK_WORLD"
+
+    if [ "$changed" -eq 1 ]; then
+        mv -f "$tmp_world" "$UPDATES_APK_WORLD" 2>/dev/null || rm -f "$tmp_world" 2>/dev/null
+    else
+        rm -f "$tmp_world" 2>/dev/null
+    fi
+    return 0
+}
 # `apk fix --reinstall` skips it. The hash pin this leaves in the world is
 # dropped by the caller (updates_apk_settle_sing_box_world).
 #
@@ -2344,19 +2508,17 @@ CACHE='@CACHE@'
 CORE='@CORE@'
 STATEDIR='@STATEDIR@'
 if [ "$#" -eq 1 ] && [ "$1" = "version" ]; then
-    if [ -r "$CACHE" ]; then
+    [ -x "$CORE" ] || exit 1
+    if [ -r "$CACHE" ] && [ ! "$CORE" -nt "$CACHE" ]; then
         cat "$CACHE"
         exit 0
     fi
-    if [ -x "$CORE" ]; then
-        out="$($CORE version 2>/dev/null)" || out=""
-        if [ -n "$out" ]; then
-            mkdir -p "$STATEDIR" 2>/dev/null
-            printf '%s\n' "$out" >"$CACHE" 2>/dev/null || true
-        fi
-        printf '%s\n' "$out"
-        exit 0
-    fi
+    out="$($CORE version 2>/dev/null)" || exit 1
+    [ -n "$out" ] || exit 1
+    mkdir -p "$STATEDIR" 2>/dev/null
+    printf '%s\n' "$out" >"$CACHE" 2>/dev/null || true
+    printf '%s\n' "$out"
+    exit 0
 fi
 exec "$CORE" "$@"
 WRAPEOF
@@ -2385,7 +2547,7 @@ updates_install_sing_box_lite() {
 }
 
 _updates_install_sing_box_lite_locked() {
-    local rc out json
+    local rc out json was_redirect_down
 
     if ! updates_lite_resolve_arch; then
         echo "{\"success\":false,\"message\":\"Extended Lite is not available for the architecture of this router\"}"
@@ -2406,14 +2568,20 @@ _updates_install_sing_box_lite_locked() {
 
     out="/tmp/netshift-sblite-result.$$"
     # shellcheck disable=SC2064
-    trap "rm -f '$out' 2>/dev/null" EXIT INT TERM
+    trap "rm -f '$out' 2>/dev/null" EXIT
+    # shellcheck disable=SC2064
+    trap "rm -f '$out' 2>/dev/null; updates_restore_after_swap; exit 130" INT
+    # shellcheck disable=SC2064
+    trap "rm -f '$out' 2>/dev/null; updates_restore_after_swap; exit 143" TERM
     _updates_install_sing_box_lite_core >"$out" 2>/dev/null
     rc=$?
     json="$(cat "$out" 2>/dev/null)"
     rm -f "$out" 2>/dev/null
     trap - EXIT INT TERM
 
+    was_redirect_down="$UPDATES_HEAL_REDIRECT_DOWN"
     updates_restore_after_swap
+    [ "$rc" -eq 0 ] && [ "$was_redirect_down" -eq 0 ] && updates_restart_netshift
 
     [ -n "$json" ] && printf '%s\n' "$json"
     return "$rc"
@@ -2625,8 +2793,8 @@ _updates_install_sing_box_lite_core() {
         fi
     fi
 
+    updates_pin_sing_box_pkg
     rm -rf "$tmp_dir"
-    updates_restart_netshift
     updates_log "Installed sing-box extended lite $new_version ($build)"
     updates_lite_result_json true "$new_version" "$build" "$(updates_lite_build_warning "$build")"
     return 0
@@ -2933,7 +3101,11 @@ _updates_self_update_netshift_locked() {
 
     out="/tmp/netshift-selfupdate-result.$$"
     # shellcheck disable=SC2064
-    trap "rm -f '$out' 2>/dev/null" EXIT INT TERM
+    trap "rm -f '$out' 2>/dev/null" EXIT
+    # shellcheck disable=SC2064
+    trap "rm -f '$out' 2>/dev/null; updates_restore_after_swap; exit 130" INT
+    # shellcheck disable=SC2064
+    trap "rm -f '$out' 2>/dev/null; updates_restore_after_swap; exit 143" TERM
     _updates_self_update_netshift_core >"$out" 2>/dev/null
     rc=$?
     json="$(cat "$out" 2>/dev/null)"
@@ -3253,6 +3425,7 @@ _updates_self_update_netshift_core() {
             # The core is the critical package; if it fails, surface the failure.
             # conffiles preserve /etc/config/netshift; restore defensively below.
             if [ "$pkg" = "$UPDATES_NETSHIFT_PKG_CORE" ]; then
+                updates_pkg_is_apk && updates_apk_clear_pkg_hash_pins "$UPDATES_NETSHIFT_PKG_CORE" "$UPDATES_NETSHIFT_PKG_LUCI" "$UPDATES_NETSHIFT_PKG_I18N_RU"
                 _updates_self_update_restore_config "$backup_made"
                 rm -rf "$UPDATES_NETSHIFT_DOWNLOAD_DIR" 2>/dev/null
                 updates_log "Self-update: failed to install the NetShift core package" "error"
@@ -3262,6 +3435,8 @@ _updates_self_update_netshift_core() {
             updates_log "Self-update: failed to install $pkg (non-critical; continuing)" "warn"
         fi
     done
+
+    updates_pkg_is_apk && updates_apk_clear_pkg_hash_pins "$UPDATES_NETSHIFT_PKG_CORE" "$UPDATES_NETSHIFT_PKG_LUCI" "$UPDATES_NETSHIFT_PKG_I18N_RU"
 
     # Verify-after-install for the CORE package (authoritative success signal).
     # opkg returns rc=0 for "already installed"/"up to date"/"Not downgrading",
@@ -3323,6 +3498,47 @@ _updates_self_update_restore_config() {
     fi
 }
 
+# Locked + connectivity-healed wrappers for NaiveProxy component install/remove.
+updates_install_naive() {
+    updates_with_component_lock _updates_install_naive_locked
+}
+
+_updates_install_naive_locked() {
+    local rc out json
+
+    UPDATES_HEAL_RESOLV_REPLACED=0
+    UPDATES_HEAL_REDIRECT_DOWN=0
+
+    if ! updates_ensure_connectivity "extended"; then
+        updates_restore_after_swap
+        updates_log "Aborting NaiveProxy install: GitHub unreachable and self-heal failed" "error"
+        echo '{"success":false,"message":"GitHub unreachable and connectivity self-heal failed; NaiveProxy install aborted"}'
+        return 1
+    fi
+
+    out="/tmp/netshift-naive-result.$$"
+    # shellcheck disable=SC2064
+    trap "rm -f '$out' 2>/dev/null" EXIT
+    # shellcheck disable=SC2064
+    trap "rm -f '$out' 2>/dev/null; updates_restore_after_swap; exit 130" INT
+    # shellcheck disable=SC2064
+    trap "rm -f '$out' 2>/dev/null; updates_restore_after_swap; exit 143" TERM
+    naive_component_install >"$out" 2>/dev/null
+    rc=$?
+    json="$(cat "$out" 2>/dev/null)"
+    rm -f "$out" 2>/dev/null
+    trap - EXIT INT TERM
+
+    updates_restore_after_swap
+
+    [ -n "$json" ] && printf '%s\n' "$json"
+    return "$rc"
+}
+
+updates_remove_naive() {
+    updates_with_component_lock naive_component_remove
+}
+
 # Dispatcher for component-related actions.
 component_action() {
     local component="$1"
@@ -3353,10 +3569,10 @@ component_action() {
         naive_component_check
         ;;
     naive:install)
-        naive_component_install
+        updates_install_naive
         ;;
     naive:remove)
-        naive_component_remove
+        updates_remove_naive
         ;;
     netshift:check_update)
         updates_check_netshift with_notes

@@ -1,5 +1,6 @@
 import { ValidationResult } from './types';
 import { parseQueryString } from '../helpers/parseQueryString';
+import { splitHostPort, stripUrlFragment } from './proxyUrlUtils';
 
 export function validateHysteria2Url(url: string): ValidationResult {
   try {
@@ -12,7 +13,7 @@ export function validateHysteria2Url(url: string): ValidationResult {
         message: _('Invalid HY2 URL: must start with hysteria2:// or hy2://'),
       };
 
-    if (/\s/.test(url))
+    if (/\s/.test(stripUrlFragment(url)))
       return {
         valid: false,
         message: _('Invalid HY2 URL: must not contain spaces'),
@@ -41,7 +42,7 @@ export function validateHysteria2Url(url: string): ValidationResult {
         message: _('Invalid HY2 URL: missing host & port'),
       };
 
-    const [host, port] = hostPortPart.split(':');
+    const { host, port } = splitHostPort(hostPortPart);
 
     if (!host)
       return { valid: false, message: _('Invalid HY2 URL: missing host') };

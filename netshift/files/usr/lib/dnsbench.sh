@@ -56,7 +56,11 @@ dns_bench_dig_args() {
     path="/${rest#*/}"
     [ "$path" = "/$rest" ] && path=""
     rest="${rest%%/*}"
-    host="$(url_get_host "$rest")"
+    if is_ipv6 "$rest"; then
+        host="$rest"
+    else
+        host="$(url_get_host "$rest")"
+    fi
     [ -n "$host" ] || return 1
 
     if is_ipv4 "$host" || is_ipv6 "$host"; then
@@ -102,8 +106,13 @@ dns_bench_entry_target() {
     path="/${rest#*/}"
     [ "$path" = "/$rest" ] && path=""
     rest="${rest%%/*}"
-    host="$(url_get_host "$rest")"
-    port="$(url_get_port "$rest")"
+    if is_ipv6 "$rest"; then
+        host="$rest"
+        port=""
+    else
+        host="$(url_get_host "$rest")"
+        port="$(url_get_port "$rest")"
+    fi
     [ -n "$host" ] || return 1
     if [ -z "$port" ]; then
         case "$scheme" in
@@ -365,7 +374,7 @@ _dns_benchmark_run() {
         *) continue ;;
         esac
         case "$server" in
-        *[!A-Za-z0-9:/._@-]*) continue ;;
+        *[!\]A-Za-z0-9:/._@[-]* ) continue ;;
         esac
         printf '%s\n' "$server"
     done)

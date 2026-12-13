@@ -70,6 +70,15 @@ export function validateProxyUrl(url: string): ValidationResult {
   }
 
   if (isNaiveUrl(trimmedUrl)) {
+    if (!getCoreCapabilities().naive) {
+      return {
+        valid: false,
+        message: _(
+          'NaiveProxy needs sing-box with naive support or the NaiveProxy client',
+        ),
+      };
+    }
+
     return validateNaiveUrl(trimmedUrl);
   }
 

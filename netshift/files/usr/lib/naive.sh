@@ -96,11 +96,19 @@ naive_binary() {
 }
 
 # Is a naive client running? Matched by the path the init script started (the client
-# may be installed as naive or naiveproxy), not by a fixed process name.
+# may be installed as naive or naiveproxy), not by a fixed process name. When
+# NAIVE_LIST_FILE lists specific ports, every configured instance must be alive.
 naive_running() {
-    local binary
+    local binary port proxy_url
 
     binary="$(naive_binary)" || return 1
+    if [ -s "$NAIVE_LIST_FILE" ]; then
+        while IFS='|' read -r port proxy_url; do
+            [ -n "$port" ] && [ -n "$proxy_url" ] || continue
+            pgrep -f "$binary --listen=socks://${SB_TPROXY_INBOUND_ADDRESS:-127.0.0.1}:$port" > /dev/null 2>&1 || return 1
+        done < "$NAIVE_LIST_FILE"
+        return 0
+    fi
     pgrep -f "$binary --listen=socks://" > /dev/null 2>&1
 }
 
@@ -151,7 +159,10 @@ naive_sidecars_apply() {
     # procd starts the clients in the background: a client that dies at once (a missing library,
     # a bad option) would otherwise show up only as a section that talks to a dead port
     sleep 1
-    naive_running || log "The NaiveProxy client is not running after the start; see the system log (logread -e naive)" "error"
+    if ! naive_running; then
+        rm -f "$NAIVE_RUNNING_FILE"
+        log "The NaiveProxy client is not running after the start; see the system log (logread -e naive)" "error"
+    fi
 }
 
 naive_sidecars_stop() {
@@ -247,6 +258,7 @@ naive_ensure_xz() {
 # Installs (or updates) the client: {"success":true,"version","message"} or an error.
 naive_component_install() {
     local arch tag asset url digest dir archive extracted size_kb free_kb actual rc
+    local cur_kb cur_bytes backup_bin backup_bytes
 
     arch="$(naive_openwrt_arch)"
     if [ -z "$arch" ]; then
@@ -321,14 +333,40 @@ naive_component_install() {
 
     size_kb="$(du -k "$extracted" 2> /dev/null | awk '{print $1}')"
     free_kb="$(df -Pk "$(dirname "$NAIVE_BIN")" 2> /dev/null | awk 'NR==2 {print $4}')"
-    if [ -n "$size_kb" ] && [ -n "$free_kb" ] && [ "$free_kb" -lt $((size_kb + 1024)) ]; then
+    cur_kb=0
+    if [ -f "$NAIVE_BIN" ]; then
+        cur_bytes="$(wc -c < "$NAIVE_BIN" 2> /dev/null)"
+        case "$cur_bytes" in
+        '' | *[!0-9]*) cur_bytes=0 ;;
+        esac
+        cur_kb=$(((cur_bytes + 1023) / 1024))
+    fi
+    if [ -n "$size_kb" ] && [ -n "$free_kb" ] && [ $((free_kb + cur_kb)) -lt $((size_kb + 1024)) ]; then
         rm -rf "$dir"
         naive_json_error "Not enough free space for the NaiveProxy client ($((size_kb / 1024)) MB needed)"
         return 1
     fi
 
+    backup_bin=""
+    backup_bytes=""
+    if [ -f "$NAIVE_BIN" ]; then
+        backup_bin="$dir/naive.backup"
+        backup_bytes="$(wc -c < "$NAIVE_BIN" 2> /dev/null)"
+        if ! cp -p "$NAIVE_BIN" "$backup_bin" 2> /dev/null ||
+            [ "$(wc -c < "$backup_bin" 2> /dev/null)" != "$backup_bytes" ]; then
+            rm -rf "$dir"
+            naive_json_error "Failed to back up the current NaiveProxy binary"
+            return 1
+        fi
+        rm -f "$NAIVE_BIN"
+    fi
+
     if ! cp "$extracted" "$NAIVE_BIN.new" || ! mv "$NAIVE_BIN.new" "$NAIVE_BIN"; then
-        rm -f "$NAIVE_BIN.new"
+        rm -f "$NAIVE_BIN.new" "$NAIVE_BIN"
+        if [ -n "$backup_bin" ] && [ "$(wc -c < "$backup_bin" 2> /dev/null)" = "$backup_bytes" ]; then
+            mv -f "$backup_bin" "$NAIVE_BIN" 2> /dev/null || true
+            chmod 755 "$NAIVE_BIN" 2> /dev/null || true
+        fi
         rm -rf "$dir"
         naive_json_error "Could not write $NAIVE_BIN"
         return 1

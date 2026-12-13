@@ -1,6 +1,7 @@
 import { ValidationResult } from './types';
 import { validateDomain } from './validateDomain';
 import { validateIPV4 } from './validateIp';
+import { stripUrlFragment } from './proxyUrlUtils';
 
 // tuic://uuid:password@host[:port]?... and anytls://password@host[:port]?...
 function validateCredentialUrl(
@@ -13,7 +14,7 @@ function validateCredentialUrl(
     message: _(message),
   });
 
-  if (/\s/.test(url)) {
+  if (/\s/.test(stripUrlFragment(url))) {
     return invalid(`Invalid ${title} URL: must not contain spaces`);
   }
 

@@ -87,6 +87,8 @@ support_mask_singbox() {
                     elif (list_key | index($k)) != null and ($v | type) == "array" then .value = ["<\($v | length) entries>"]
                     elif (host_key | index($k)) != null and ($v | type) == "string" and ($hosts | index($v)) != null
                         then .value = "host-\($hosts | index($v) + 1)"
+                    elif (host_key | index($k)) != null and ($v | type) == "array"
+                        then .value = ($v | map(if type == "string" and ($hosts | index(.)) != null then "host-\($hosts | index(.) + 1)" else . end))
                     else . end)
             else . end)
         | (if .dns.servers? then .dns.servers |= map(if (type == "object") and (.server? | type) == "string" then .server |= dns_id_host else . end) else . end)' 2> /dev/null
@@ -101,7 +103,7 @@ support_hosts() {
     [ -r "$config_file" ] || { echo '[]'; return 0; }
     # the servers of the user's outbounds and the names in their TLS settings; the DNS servers are
     # public resolvers and stay readable
-    jq -c '[(.outbounds // [])[] | (.server?, .tls?.server_name?, .transport?.headers?.Host?, .transport?.host?) | strings | select(length > 0)] | unique' "$config_file" 2> /dev/null || echo '[]'
+    jq -c '[(.outbounds // [])[] | (.server?, .tls?.server_name?, (.transport?.headers?.Host? | if type == "array" then .[] else . end), (.transport?.host? | if type == "array" then .[] else . end)) | strings | select(length > 0 and . != "127.0.0.1" and . != "::1" and . != "localhost")] | unique' "$config_file" 2> /dev/null || echo '[]'
 }
 
 # A sed script that puts host-N in place of every server address.

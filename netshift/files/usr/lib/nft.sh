@@ -160,10 +160,16 @@ nft_add_set_elements_from_file_chunked_v6() {
     local array count
     count=0
     while IFS= read -r line; do
-        line=$(echo "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        line=$(printf '%s\n' "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 
-        [ -z "$line" ] && continue
+        case "$line" in
+        "" | "#"*) continue ;;
+        esac
 
+        if ! is_ip_or_ip_prefix "$line"; then
+            log "'$line' is not IPv6 or IPv6 CIDR" "debug"
+            continue
+        fi
         case "$line" in
         *:*) ;;
         *)

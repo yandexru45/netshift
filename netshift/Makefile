@@ -31,6 +31,15 @@ endef
 define Build/Compile
 endef
 
+define Package/netshift/preinst
+#!/bin/sh
+if [ -z "$${IPKG_INSTROOT}" ] && [ "$${PKG_UPGRADE}" = "1" ] && command -v apk >/dev/null 2>&1 && [ -x /etc/init.d/netshift ]; then
+	export NETSHIFT_BLOCK_LEAKS_RELEASE=1
+	/etc/init.d/netshift stop
+fi
+exit 0
+endef
+
 define Package/netshift/prerm
 #!/bin/sh
 

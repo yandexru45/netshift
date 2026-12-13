@@ -162,7 +162,10 @@ sing_box_cf_add_proxy_outbound() {
             userinfo="$url_userinfo"
             if [ -n "$userinfo" ]; then
                 username="${userinfo%%:*}"
-                password="${userinfo#*:}"
+                case "$userinfo" in
+                *:*) password="${userinfo#*:}" ;;
+                *) password="" ;;
+                esac
             fi
         fi
         config="$(sing_box_cm_add_socks_outbound \
@@ -272,7 +275,16 @@ sing_box_cf_add_proxy_outbound() {
         elif naive_binary > /dev/null; then
             # the client takes the link as it was written: the login stays percent-encoded
             naive_userinfo="$(url_get_userinfo "$url")"
-            naive_proxy_url="$naive_scheme://$naive_userinfo@$host:$port"
+            local naive_host="$host"
+            case "$naive_host" in
+            *:*)
+                case "$naive_host" in
+                \[*\]) ;;
+                *) naive_host="[$naive_host]" ;;
+                esac
+                ;;
+            esac
+            naive_proxy_url="$naive_scheme://$naive_userinfo@$naive_host:$port"
             naive_port="$(naive_register "$naive_proxy_url")"
             config=$(sing_box_cm_add_socks_outbound "$config" "$tag" "127.0.0.1" "$naive_port" "5" "" "" "" "")
         else
@@ -346,11 +358,17 @@ sing_box_cf_add_proxy_outbound() {
 
         userinfo="$url_userinfo"
         if ! is_shadowsocks_userinfo_format "$userinfo"; then
-            userinfo=$(base64_decode "$userinfo")
-            if [ $? -ne 0 ]; then
+            if ! userinfo=$(base64_decode "$userinfo"); then
                 log "Cannot decode shadowsocks userinfo or it does not match the expected format. Aborted." "fatal"
                 exit 1
             fi
+            case "$userinfo" in
+            ?*:?*) ;;
+            *)
+                log "Cannot decode shadowsocks userinfo or it does not match the expected format. Aborted." "fatal"
+                exit 1
+                ;;
+            esac
         fi
 
         tag=$(get_outbound_tag_by_section "$section")
@@ -1041,6 +1059,10 @@ _add_vmess_transport_and_security() {
         server_name="$sni"
         [ -n "$server_name" ] || server_name="$server"
         alpn_json=$(comma_string_to_json_array "$alpn")
+        if [ -n "$fp" ] && ! core_has_tag with_utls; then
+            log "The link for '$outbound_tag' asks for the fingerprint '$fp', but this sing-box core is built without uTLS; the fingerprint is left out." "warn"
+            fp=""
+        fi
         local _CURE_FRAGMENT _CURE_RECORD_FRAGMENT _CURE_CURVES _CURE_SPOOF
         _resolve_tls_cure_flags "$outbound_tag" "vmess" "$server_name" "$fp" "" "0"
         config=$(

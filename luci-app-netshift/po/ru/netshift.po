@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: NETSHIFT\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-13 15:01+0300\n"
-"PO-Revision-Date: 2026-12-13 15:01+0300\n"
+"POT-Creation-Date: 2026-12-13 15:52+0300\n"
+"PO-Revision-Date: 2026-12-13 15:52+0300\n"
 "Last-Translator: review\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -385,6 +385,9 @@ msgstr "Очистить кеш подписок"
 
 msgid "Clearing subscription cache and re-downloading… this may take a minute"
 msgstr "Очистка кеша подписок и повторная загрузка… это может занять минуту"
+
+msgid "Clearing subscription cache timed out"
+msgstr "Превышено время ожидания очистки кеша подписок"
 
 msgid "Client for naive+https:// links (~4 MB), used beside sing-box; not needed with a core that has the naive outbound"
 msgstr "Клиент для ссылок naive+https:// (~4 МБ), работает рядом с sing-box; не нужен с ядром, где есть исходящее naive"
@@ -925,6 +928,12 @@ msgstr "Не удалось скопировать!"
 
 msgid "Failed to execute!"
 msgstr "Не удалось выполнить!"
+
+msgid "Failed to read NaiveProxy action status"
+msgstr "Не удалось прочитать статус действия NaiveProxy"
+
+msgid "Failed to read subscription cache status"
+msgstr "Не удалось прочитать статус очистки кеша подписок"
 
 msgid "Failed to read the subscription update status"
 msgstr "Не удалось получить состояние обновления подписки"
@@ -1511,11 +1520,17 @@ msgstr "мс"
 msgid "Must be a number in the range of 50 - 1000"
 msgstr "Должно быть числом от 50 до 1000"
 
+msgid "NaiveProxy action timed out"
+msgstr "Превышено время ожидания действия NaiveProxy"
+
 msgid "NaiveProxy client installed, version:"
 msgstr "Клиент NaiveProxy установлен, версия:"
 
 msgid "NaiveProxy client removed"
 msgstr "Клиент NaiveProxy удалён"
+
+msgid "NaiveProxy needs sing-box with naive support or the NaiveProxy client"
+msgstr "Для NaiveProxy требуется ядро sing-box с поддержкой naive или клиент NaiveProxy"
 
 msgid "Name of a second Proxy or VPN section for subscription and list downloads. The last working path is tried first."
 msgstr "Имя второй секции Proxy или VPN для загрузки подписок и списков. Сначала используется путь, который сработал в прошлый раз."
@@ -1534,6 +1549,9 @@ msgstr "NetShift находится в режиме паники"
 
 msgid "NetShift is not set up yet"
 msgstr "NetShift ещё не настроен"
+
+msgid "NetShift self-update timed out"
+msgstr "Превышено время ожидания самообновления NetShift"
 
 msgid "NetShift Settings"
 msgstr "Настройки NetShift"
@@ -2788,6 +2806,9 @@ msgstr "Если WAN-интерфейсов несколько, выберите
 
 msgid "works (%s ms)"
 msgstr "работает (%s мс)"
+
+msgid "XHTTP transport needs the sing-box-extended core"
+msgstr "Для транспорта XHTTP требуется ядро sing-box-extended"
 
 msgid "Xray JSON (Happ)"
 msgstr "Xray JSON (Happ)"

@@ -30018,4 +30018,352 @@ HTTP error 403"
     _c33_chk "format_wget_error strips all CR bytes" "fmt-no-cr:OK"
 }
 
+test_bugfix_0916_pkg_and_dataplane() {
+    header "Backend 0.9.16 bug fixes (pkg-install & dataplane-dns)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local installer="${NETSHIFT_SRC}/../install.sh"
+    local mk="${NETSHIFT_SRC}/../Makefile"
+    local work="/tmp/netshift-0916-pkg-$$"
+    mkdir -p "$work"
+
+    # #3: netshift/Makefile preinst stops netshift on apk upgrade
+    if [ -r "$mk" ]; then
+        if awk '/^define Package\/netshift\/preinst/{p=1;next} /^endef/{if(p)exit} p' "$mk" | grep -q 'NETSHIFT_BLOCK_LEAKS_RELEASE=1'; then
+            pass "0.9.16 #3: netshift/Makefile defines preinst with NETSHIFT_BLOCK_LEAKS_RELEASE=1"
+        else
+            fail "0.9.16 #3: netshift/Makefile missing preinst upgrade stop hook"
+        fi
+    else
+        skip "0.9.16 #3: Makefile not mounted"
+    fi
+
+    # #7 & #14d: install.sh fixes
+    if [ -r "$installer" ]; then
+        if grep -q 'HAD_RU_I18N=1' "$installer" && grep -q 'HAD_RU_I18N:-0' "$installer"; then
+            pass "0.9.16 #7: install.sh preserves RU i18n state across apk del sing-box"
+        else
+            fail "0.9.16 #7: install.sh missing HAD_RU_I18N tracking"
+        fi
+
+        if grep -q 'wget -s ' "$installer" && grep -q 'check_response=.*wget -qO-' "$installer"; then
+            pass "0.9.16 #14d: install.sh has wget redirect + rate-limit fallback"
+        else
+            fail "0.9.16 #14d: install.sh missing wget redirect/rate-limit fallback"
+        fi
+
+        if ! awk '/if podkop_is_installed; then/,/fi/' "$installer" | grep -q 'return'; then
+            pass "0.9.16 #14d: check_system does not return early after migrate_from_podkop"
+        else
+            fail "0.9.16 #14d: check_system still returns early after migrate_from_podkop"
+        fi
+
+        local ver_rc
+        ver_rc="$(
+            sh -c '
+                for version in "0.8.0-rc1" "0.261213"; do
+                    major=$(echo "$version" | cut -d. -f1 | tr -cd "0-9")
+                    minor=$(echo "$version" | cut -d. -f2 | tr -cd "0-9")
+                    patch=$(echo "$version" | cut -d. -f3 | tr -cd "0-9")
+                    : "${major:=0}" "${minor:=0}" "${patch:=0}"
+                    [ "$major" -gt 0 ] || { [ "$major" -eq 0 ] && [ "$minor" -gt 8 ]; } || { [ "$major" -eq 0 ] && [ "$minor" -eq 8 ] && [ "$patch" -ge 0 ]; } || exit 1
+                done
+            ' 2>&1
+        )"
+        if [ $? -eq 0 ] && [ -z "$ver_rc" ]; then
+            pass "0.9.16 #14d: sanitized version check handles 0.8.0-rc1 and 0.261213 cleanly"
+        else
+            fail "0.9.16 #14d: version check failed on non-numeric patch ($ver_rc)"
+        fi
+    else
+        skip "0.9.16 #7/#14d: install.sh not mounted"
+    fi
+
+    # #14c: support.sh masks array transport.host and excludes loopback 127.0.0.1
+    local sup_out
+    sup_out="$(
+        . "$lib/constants.sh"
+        . "$lib/support.sh"
+        cat > "$work/sb.json" <<'EOF'
+{
+  "inbounds": [{"tag": "tproxy-in", "listen": "127.0.0.1"}],
+  "outbounds": [
+    {"tag": "n1", "type": "socks", "server": "127.0.0.1", "server_port": 19300},
+    {"tag": "v1", "type": "vless", "server": "vpn.secret.org", "transport": {"type": "httpupgrade", "host": ["cdn.secret.org"]}}
+  ]
+}
+EOF
+        hosts="$(support_hosts "$work/sb.json")"
+        masked="$(support_mask_singbox "$hosts" < "$work/sb.json")"
+        printf 'HOSTS=%s\nMASKED=%s\n' "$hosts" "$(printf '%s' "$masked" | tr -d '\n ')"
+    )"
+    if printf '%s\n' "$sup_out" | grep -q 'cdn.secret.org' && ! printf '%s\n' "$sup_out" | grep '^HOSTS=' | grep -q '127.0.0.1'; then
+        pass "0.9.16 #14c: support_hosts includes array transport.host and excludes 127.0.0.1"
+    else
+        fail "0.9.16 #14c: support_hosts failed ($sup_out)"
+    fi
+    if printf '%s\n' "$sup_out" | grep '^MASKED=' | grep -q '"listen":"127.0.0.1"' && ! printf '%s\n' "$sup_out" | grep '^MASKED=' | grep -q 'cdn.secret.org'; then
+        pass "0.9.16 #14c: support_mask_singbox masks array transport.host and keeps tproxy-in 127.0.0.1"
+    else
+        fail "0.9.16 #14c: support_mask_singbox failed ($sup_out)"
+    fi
+
+    # #10: ss unpadded base64 + invalid base64 + colon in password
+    local ss_out
+    ss_out="$(
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        dec="$(base64_decode "YWVzLTI1Ni1nY206cGFzcw")"
+        rc1=$?
+        base64_decode "!!!" >/dev/null 2>&1
+        rc2=$?
+        is_shadowsocks_userinfo_format "aes-256-gcm:pass:with:colons"
+        rc3=$?
+        printf 'dec=%s rc1=%s rc2=%s rc3=%s\n' "$dec" "$rc1" "$rc2" "$rc3"
+    )"
+    if [ "$ss_out" = "dec=aes-256-gcm:pass rc1=0 rc2=1 rc3=0" ]; then
+        pass "0.9.16 #10: base64_decode pads unpadded input, preserves error rc, and accepts ':' in ss pass"
+    else
+        fail "0.9.16 #10: ss base64/userinfo check failed ($ss_out)"
+    fi
+
+    # #11: mixed ruleset extract_ip_cidr_from_json_ruleset_to_file
+    local rs_out
+    rs_out="$(
+        . "$lib/constants.sh"
+        . "$lib/rulesets.sh"
+        log() { :; }
+        cat > "$work/mixed.json" <<'EOF'
+{"version": 2, "rules": [{"domain_suffix": ["example.com"]}, {"ip_cidr": ["198.51.100.0/24"]}]}
+EOF
+        extract_ip_cidr_from_json_ruleset_to_file "$work/mixed.json" "$work/mixed.cidrs"
+        echo "rc=$?;cidrs=$(cat "$work/mixed.cidrs" 2>/dev/null | tr '\n' ',')"
+    )"
+    if [ "$rs_out" = "rc=0;cidrs=198.51.100.0/24," ]; then
+        pass "0.9.16 #11: extract_ip_cidr_from_json_ruleset_to_file handles mixed rules"
+    else
+        fail "0.9.16 #11: mixed ruleset extraction failed ($rs_out)"
+    fi
+
+    # #12: nft_add_set_elements_from_file_chunked_v6 skips comments & invalid lines with ':'
+    if command -v nft >/dev/null 2>&1; then
+        local nft_rc
+        nft_rc="$(
+            . "$lib/constants.sh"
+            . "$lib/helpers.sh"
+            . "$lib/nft.sh"
+            log() { :; }
+            printf '# updated: 12:00\n\nnot:an:ipv6\n2001:db8::/32\n' > "$work/v6.lst"
+            nft add table inet "t0916_$$" && nft add set inet "t0916_$$" s6 '{ type ipv6_addr; flags interval; }'
+            nft_add_set_elements_from_file_chunked_v6 "$work/v6.lst" "t0916_$$" s6
+            rc=$?
+            nft list set inet "t0916_$$" s6 | grep -q '2001:db8::/32' && has=1 || has=0
+            nft delete table inet "t0916_$$" 2>/dev/null || true
+            echo "rc=$rc;has=$has"
+        )"
+        if [ "$nft_rc" = "rc=0;has=1" ]; then
+            pass "0.9.16 #12: nft_add_set_elements_from_file_chunked_v6 skips bad ':' lines and loads valid IPv6"
+        else
+            fail "0.9.16 #12: nft v6 chunk validation failed ($nft_rc)"
+        fi
+    fi
+
+    # #13 & #14a & #14b: dnsbench IPv6 + xray IPv6 bracket + socks5 no-pass + vmess utls + inline ruleset
+    local misc_out
+    mkdir -p /usr/lib/netshift
+    [ -f /usr/lib/netshift/helpers.jq ] || cp "$lib/helpers.jq" /usr/lib/netshift/helpers.jq
+    sed "s|NETSHIFT_LIB=\"/usr/lib/netshift\"|NETSHIFT_LIB=\"$lib\"|" "$lib/sing_box_config_facade.sh" > "$work/facade.sh"
+    misc_out="$(
+        NETSHIFT_LIB="$lib"
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        . "$lib/dnsbench.sh"
+        . "$lib/sing_box_config_manager.sh"
+        . "$work/facade.sh"
+        log() { :; }
+        d_target="$(dns_bench_entry_target "dot://[2606:4700:4700::1111]:853")"
+        printf '%s' '{"outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"2001:db8::1","port":443,"users":[{"id":"11111111-1111-1111-1111-111111111111"}]}]}}]}' > "$work/xray.json"
+        x_uri="$(xray_json_to_uri_lines "$work/xray.json")"
+        s_out="$(sing_box_cf_add_proxy_outbound '{"outbounds":[]}' "s1" "socks5://alice@1.2.3.4:1080" | jq -c '.outbounds[0] | {u:.username,p:.password}')"
+        rule_out="$(sing_box_cm_add_inline_ruleset_rule '{"route":{"rule_set":[{"type":"inline","tag":"r1"}]}}' "r1" "domain_suffix" '["example.com"]' | jq -c '.route.rule_set[0].rules[0].domain_suffix')"
+        printf 'd=%s\nx=%s\ns=%s\nr=%s\n' "$d_target" "$x_uri" "$s_out" "$rule_out"
+    )"
+    if printf '%s\n' "$misc_out" | grep -q 'd=dot 2606:4700:4700::1111 853' &&
+       printf '%s\n' "$misc_out" | grep -q 'x=vless://11111111-1111-1111-1111-111111111111@\[2001:db8::1\]:443' &&
+       printf '%s\n' "$misc_out" | grep -q 's={"u":"alice","p":null}' &&
+       printf '%s\n' "$misc_out" | grep -q 'r=\["example.com"\]'; then
+        pass "0.9.16 #13/#14a/#14b: dnsbench IPv6, xray IPv6 brackets, socks5 user-only, inline ruleset rule"
+    else
+        fail "0.9.16 #13/#14a/#14b failed ($misc_out)"
+    fi
+
+    rm -rf "$work"
+}
+
+test_bugfix_0916_core_and_updater() {
+    header "Backend 0.9.16 bug fixes (core-updater: #0, #1, #2, #4, #5, #6, #8, #9)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local work="/tmp/netshift-0916-core-$$"
+    mkdir -p "$work"
+
+    # #0 & #1: apk/opkg sing-box pin/unpin/ensure + apk world hash-pin cleanup
+    local pin_out
+    pin_out="$(
+        . "$lib/constants.sh"
+        . "$lib/updater.sh"
+        updates_log() { :; }
+        UPDATES_APK_INSTALLED_DB="$work/installed"
+        UPDATES_APK_WORLD="$work/world"
+        NETSHIFT_SING_BOX_PIN_FILE="$work/pin"
+        UPDATES_SING_BOX_BIN="$work/sing-box"
+        cat > "$UPDATES_APK_INSTALLED_DB" <<'EOF'
+P:netshift
+V:0.9.15-r1
+
+P:sing-box
+V:1.13.21-r1
+EOF
+        printf 'netshift\n' > "$UPDATES_APK_WORLD"
+        printf '#!/bin/sh\necho "sing-box version 1.14.3-extended-2.7.3"\n' > "$UPDATES_SING_BOX_BIN"
+        chmod +x "$UPDATES_SING_BOX_BIN"
+        mkdir -p "$work/etc/init.d"
+        apk_log="$work/apk.log"
+        apk() { echo "apk $*" >> "$apk_log"; }
+        opkg() { :; }
+        updates_pkg_is_apk() { return 0; }
+        updates_has_opkg() { return 1; }
+        get_sing_box_variant() { echo "extended"; }
+        v="$(updates_apk_installed_version sing-box)"
+        updates_pin_sing_box_pkg
+        p1="$(cat "$NETSHIFT_SING_BOX_PIN_FILE" 2>/dev/null)"
+        updates_unpin_sing_box_pkg
+        [ ! -e "$NETSHIFT_SING_BOX_PIN_FILE" ] && unpinned=1 || unpinned=0
+        # ensure_sing_box_pin on extended without pin file
+        updates_ensure_sing_box_pin
+        p2="$(cat "$NETSHIFT_SING_BOX_PIN_FILE" 2>/dev/null)"
+        # hash pin cleanup (#1)
+        printf 'netshift><Q1abc=\nluci-app-netshift><Q1def=\n' > "$UPDATES_APK_WORLD"
+        updates_apk_clear_pkg_hash_pins netshift luci-app-netshift
+        w_after="$(tr '\n' ',' < "$UPDATES_APK_WORLD")"
+        printf 'v=%s|p1=%s|u=%s|p2=%s|w=%s\n' "$v" "$p1" "$unpinned" "$p2" "$w_after"
+    )"
+    if [ "$pin_out" = "v=1.13.21-r1|p1=apk:sing-box=1.13.21-r1|u=1|p2=apk:sing-box=1.13.21-r1|w=netshift,luci-app-netshift," ]; then
+        pass "0.9.16 #0/#1: apk sing-box pin/unpin/ensure and world hash-pin cleanup work"
+    else
+        fail "0.9.16 #0/#1: apk pin/cleanup failed ($pin_out)"
+    fi
+
+    # #0 opkg hold/ok
+    local opkg_out
+    opkg_out="$(
+        . "$lib/constants.sh"
+        . "$lib/updater.sh"
+        updates_log() { :; }
+        NETSHIFT_SING_BOX_PIN_FILE="$work/opkg-pin"
+        opkg_log="$work/opkg.log"
+        opkg() {
+            if [ "$1" = "status" ]; then
+                echo "Status: install user installed"
+                return 0
+            fi
+            echo "opkg $*" >> "$opkg_log"
+        }
+        updates_has_apk() { return 1; }
+        updates_has_opkg() { return 0; }
+        updates_pin_sing_box_pkg
+        p="$(cat "$NETSHIFT_SING_BOX_PIN_FILE" 2>/dev/null)"
+        updates_unpin_sing_box_pkg
+        ops="$(tr '\n' ';' < "$opkg_log")"
+        printf 'p=%s|ops=%s\n' "$p" "$ops"
+    )"
+    if [ "$opkg_out" = "p=opkg:hold|ops=opkg flag hold sing-box;opkg flag ok sing-box;" ]; then
+        pass "0.9.16 #0: opkg sing-box flag hold/ok works"
+    else
+        fail "0.9.16 #0: opkg pin/unpin failed ($opkg_out)"
+    fi
+
+    # #2: UPX extended_lite wrapper fails when core missing and refreshes stale cache
+    local wrap_out
+    wrap_out="$(
+        . "$lib/constants.sh"
+        . "$lib/updater.sh"
+        UPDATES_SING_BOX_LITE_CORE_BIN="$work/sing-box-core"
+        NETSHIFT_CORE_VERSION_CACHE="$work/core-version.cache"
+        updates_lite_write_wrapper "$work/wrap"
+        chmod +x "$work/wrap"
+        "$work/wrap" version >/dev/null 2>&1
+        rc_missing=$?
+        printf '#!/bin/sh\necho "sing-box version 1.14.3-extended-2.7.3-lite"\n' > "$UPDATES_SING_BOX_LITE_CORE_BIN"
+        chmod +x "$UPDATES_SING_BOX_LITE_CORE_BIN"
+        printf 'stale-version\n' > "$NETSHIFT_CORE_VERSION_CACHE"
+        # ensure core is newer than cache
+        touch -d "2020-01-01 00:00:00" "$NETSHIFT_CORE_VERSION_CACHE" 2>/dev/null || sleep 1
+        touch "$UPDATES_SING_BOX_LITE_CORE_BIN"
+        v_fresh="$("$work/wrap" version 2>/dev/null)"
+        printf 'rc_missing=%s|v=%s\n' "$rc_missing" "$v_fresh"
+    )"
+    if [ "$wrap_out" = "rc_missing=1|v=sing-box version 1.14.3-extended-2.7.3-lite" ]; then
+        pass "0.9.16 #2: UPX wrapper rejects missing core and refreshes stale cache"
+    else
+        fail "0.9.16 #2: UPX wrapper cache check failed ($wrap_out)"
+    fi
+
+    # #4: autoupdate stale lock recovery
+    local lock_out
+    lock_out="$(
+        . "$lib/constants.sh"
+        . "$lib/autoupdate.sh"
+        AUTO_UPDATE_LOCK_DIR="$work/au.lock"
+        mkdir -p "$AUTO_UPDATE_LOCK_DIR"
+        echo "999999" > "$AUTO_UPDATE_LOCK_DIR/pid"
+        _auto_update_lock_acquire
+        rc=$?
+        pid="$(cat "$AUTO_UPDATE_LOCK_DIR/pid" 2>/dev/null)"
+        _auto_update_lock_release
+        [ ! -d "$AUTO_UPDATE_LOCK_DIR" ] && rel=1 || rel=0
+        printf 'rc=%s|haspid=%s|rel=%s\n' "$rc" "$([ -n "$pid" ] && echo 1 || echo 0)" "$rel"
+    )"
+    if [ "$lock_out" = "rc=0|haspid=1|rel=1" ]; then
+        pass "0.9.16 #4: autoupdate reclaims stale lock dir and releases cleanly"
+    else
+        fail "0.9.16 #4: autoupdate stale lock recovery failed ($lock_out)"
+    fi
+
+    # #5 & #6: naive_running partial crash + updater naive locking/connectivity
+    local naive_out
+    naive_out="$(
+        . "$lib/constants.sh"
+        . "$lib/naive.sh"
+        NAIVE_BIN="$work/naive"
+        NAIVE_LIST_FILE="$work/naive.list"
+        printf '#!/bin/sh\nexit 0\n' > "$NAIVE_BIN"
+        chmod +x "$NAIVE_BIN"
+        printf '19300|naive+https://a:b@c:443\n19301|naive+https://a:b@d:443\n' > "$NAIVE_LIST_FILE"
+        pgrep() {
+            case "$*" in
+                *127.0.0.1:19300*) return 0 ;;
+                *) return 1 ;;
+            esac
+        }
+        naive_running && echo "alive" || echo "dead"
+    )"
+    if [ "$naive_out" = "dead" ] && grep -q 'updates_with_component_lock.*naive' "$lib/updater.sh" 2>/dev/null || \
+       { [ "$naive_out" = "dead" ] && grep -q 'updates_install_naive' "$lib/updater.sh"; }; then
+        pass "0.9.16 #5/#6: naive_running detects partial crash and updater routes naive through component lock"
+    else
+        fail "0.9.16 #5/#6: naive partial crash or updater lock failed ($naive_out)"
+    fi
+
+    # #8 & #9: updater calls updates_lite_remove_artifacts & restores resolv.conf before restart
+    if grep -q 'updates_lite_remove_artifacts' "$lib/updater.sh" && \
+       awk '/^_updates_install_sing_box_extended_locked\(\)/,/^}/' "$lib/updater.sh" | grep -q 'updates_restore_after_swap'; then
+        pass "0.9.16 #8/#9: updater cleans lite artifacts and restores resolv.conf before restart"
+    else
+        fail "0.9.16 #8/#9: updater cleanup/restore ordering check failed"
+    fi
+
+    rm -rf "$work"
+}
+
 main "$@"

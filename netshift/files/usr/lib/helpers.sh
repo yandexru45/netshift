@@ -230,12 +230,12 @@ is_base64() {
     return 1
 }
 
-# Checks if the given string looks like a Shadowsocks userinfo
+# Checks if the given string looks like a Shadowsocks userinfo (method:password)
 is_shadowsocks_userinfo_format() {
-    local str="$1"
-    local regex='^[^:]+:[^:]+(:[^:]+)?$'
-
-    echo "$str" | grep -Eq "$regex"
+    case "$1" in
+    ?*:?*) return 0 ;;
+    *) return 1 ;;
+    esac
 }
 
 # Compares the current package version with the required minimum
@@ -524,14 +524,29 @@ url_strip_fragment() {
     echo "${url%%#*}"
 }
 
-# Decodes and returns a base64-encoded string
+# Decodes and returns a base64-encoded string (pads unpadded input, preserves exit code)
 base64_decode() {
     local str="$1"
-    local decoded_url
+    local decoded_url pad_len rc
 
-    decoded_url="$(echo "$str" | base64 -d 2> /dev/null)"
+    str="$(printf '%s' "$str" | tr -d ' \011\012\015' | tr '_-' '/+')"
+    case "$str" in
+    "" | *[!A-Za-z0-9+/=]*) return 1 ;;
+    esac
+    pad_len=$((${#str} % 4))
+    if [ "$pad_len" -eq 1 ]; then
+        return 1
+    elif [ "$pad_len" -eq 2 ]; then
+        str="${str}=="
+    elif [ "$pad_len" -eq 3 ]; then
+        str="${str}="
+    fi
 
-    echo "$decoded_url"
+    decoded_url="$(printf '%s' "$str" | base64 -d 2> /dev/null)"
+    rc=$?
+    [ "$rc" -eq 0 ] || return "$rc"
+
+    printf '%s\n' "$decoded_url"
 }
 
 # Decodes a vmess:// share link (V2RayN base64(JSON) form) into its JSON object.
@@ -2375,7 +2390,9 @@ xray_json_to_uri_lines() {
           # ship one server set across many "profiles" repeat identical nodes
           # with only the display name differing, which would otherwise inflate
           # the list into thousands of duplicates.
-          | ($scheme + "://" + $cred + "@" + $host + ":" + ($port | tostring)
+          | (if ($host | contains(":")) and (($host | startswith("[")) | not)
+             then "[" + $host + "]" else $host end) as $uri_host
+          | ($scheme + "://" + $cred + "@" + $uri_host + ":" + ($port | tostring)
              + (if ($query | length) > 0 then "?" + ($query | join("&")) else "" end)
             ) as $conn
           | { conn: $conn, prio: $prio, name: $name, base: $name_base }

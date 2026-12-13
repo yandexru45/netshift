@@ -156,23 +156,28 @@ function createSettingsContent(section) {
       routes[row.server] = row.route === shownFallback ? fallback : row.route;
     });
 
-    uci.set("netshift", section_id, "dns_type", options.dns_type);
-    uci.set("netshift", section_id, "dns_server", options.dns_server);
-    uci.set(
-      "netshift",
-      section_id,
-      "dns_pool_server",
-      options.dns_pool_server.length ? options.dns_pool_server : null,
-    );
+    const setIfChanged = (option, next) => {
+      if ((uci.get("netshift", section_id, option) ?? null) !== next) {
+        uci.set("netshift", section_id, option, next);
+      }
+    };
+    const setListIfChanged = (option, next) => {
+      const prev = main.toIpList(uci.get("netshift", section_id, option));
+      const same =
+        prev.length === next.length && prev.every((v, i) => v === next[i]);
+
+      if (!same) {
+        uci.set("netshift", section_id, option, next.length ? next : null);
+      }
+    };
+
+    setIfChanged("dns_type", options.dns_type);
+    setIfChanged("dns_server", options.dns_server);
+    setListIfChanged("dns_pool_server", options.dns_pool_server);
 
     const entries = main.dnsRoutesToOptions(servers, routes, fallback);
 
-    uci.set(
-      "netshift",
-      section_id,
-      "dns_server_route",
-      entries.length ? entries : null,
-    );
+    setListIfChanged("dns_server_route", entries);
   };
   o.remove = function () {};
 

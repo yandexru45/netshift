@@ -1,5 +1,7 @@
 import { ValidationResult } from './types';
 import { parseQueryString } from '../helpers/parseQueryString';
+import { getCoreCapabilities } from '../helpers/coreCapabilities';
+import { splitHostPort, stripUrlFragment } from './proxyUrlUtils';
 
 export function validateVlessUrl(url: string): ValidationResult {
   try {
@@ -9,7 +11,7 @@ export function validateVlessUrl(url: string): ValidationResult {
         message: 'Invalid VLESS URL: must start with vless://',
       };
 
-    if (/\s/.test(url))
+    if (/\s/.test(stripUrlFragment(url)))
       return {
         valid: false,
         message: 'Invalid VLESS URL: must not contain spaces',
@@ -35,7 +37,7 @@ export function validateVlessUrl(url: string): ValidationResult {
     if (!hostPortPart)
       return { valid: false, message: 'Invalid VLESS URL: missing server' };
 
-    const [host, port] = hostPortPart.split(':');
+    const { host, port } = splitHostPort(hostPortPart);
 
     if (!host)
       return { valid: false, message: 'Invalid VLESS URL: missing hostname' };
@@ -67,6 +69,7 @@ export function validateVlessUrl(url: string): ValidationResult {
       'http',
       'httpupgrade',
       'xhttp',
+      'splithttp',
       'ws',
       'kcp',
     ];
@@ -83,6 +86,16 @@ export function validateVlessUrl(url: string): ValidationResult {
         valid: false,
         message: 'Invalid VLESS URL: unsupported or missing security',
       };
+
+    if (
+      (params.type === 'xhttp' || params.type === 'splithttp') &&
+      !getCoreCapabilities().xhttp
+    ) {
+      return {
+        valid: false,
+        message: _('XHTTP transport needs the sing-box-extended core'),
+      };
+    }
 
     if (params.security === 'reality') {
       if (!params.pbk)

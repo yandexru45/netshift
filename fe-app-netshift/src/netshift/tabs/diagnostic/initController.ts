@@ -91,14 +91,22 @@ function renderDiagnosticRunActionWidget() {
   });
 }
 
-async function handleRestart() {
+function setDiagnosticActionLoading(
+  key: keyof StoreType['diagnosticsActions'],
+  loading: boolean,
+) {
   const diagnosticsActions = store.get().diagnosticsActions;
+
   store.set({
     diagnosticsActions: {
       ...diagnosticsActions,
-      restart: { loading: true },
+      [key]: { loading },
     },
   });
+}
+
+async function handleRestart() {
+  setDiagnosticActionLoading('restart', true);
 
   try {
     await NetShiftShellMethods.restart();
@@ -107,25 +115,14 @@ async function handleRestart() {
   } finally {
     setTimeout(async () => {
       await fetchServicesInfo();
-      store.set({
-        diagnosticsActions: {
-          ...diagnosticsActions,
-          restart: { loading: false },
-        },
-      });
+      setDiagnosticActionLoading('restart', false);
       store.reset(['diagnosticsChecks']);
     }, 5000);
   }
 }
 
 async function handleStop() {
-  const diagnosticsActions = store.get().diagnosticsActions;
-  store.set({
-    diagnosticsActions: {
-      ...diagnosticsActions,
-      stop: { loading: true },
-    },
-  });
+  setDiagnosticActionLoading('stop', true);
 
   try {
     await NetShiftShellMethods.stop();
@@ -133,24 +130,13 @@ async function handleStop() {
     logger.error('[DIAGNOSTIC]', 'handleStop - e', e);
   } finally {
     await fetchServicesInfo();
-    store.set({
-      diagnosticsActions: {
-        ...diagnosticsActions,
-        stop: { loading: false },
-      },
-    });
+    setDiagnosticActionLoading('stop', false);
     store.reset(['diagnosticsChecks']);
   }
 }
 
 async function handleStart() {
-  const diagnosticsActions = store.get().diagnosticsActions;
-  store.set({
-    diagnosticsActions: {
-      ...diagnosticsActions,
-      start: { loading: true },
-    },
-  });
+  setDiagnosticActionLoading('start', true);
 
   try {
     await NetShiftShellMethods.start();
@@ -159,25 +145,14 @@ async function handleStart() {
   } finally {
     setTimeout(async () => {
       await fetchServicesInfo();
-      store.set({
-        diagnosticsActions: {
-          ...diagnosticsActions,
-          start: { loading: false },
-        },
-      });
+      setDiagnosticActionLoading('start', false);
       store.reset(['diagnosticsChecks']);
     }, 5000);
   }
 }
 
 async function handleEnable() {
-  const diagnosticsActions = store.get().diagnosticsActions;
-  store.set({
-    diagnosticsActions: {
-      ...diagnosticsActions,
-      enable: { loading: true },
-    },
-  });
+  setDiagnosticActionLoading('enable', true);
 
   try {
     await NetShiftShellMethods.enable();
@@ -185,23 +160,12 @@ async function handleEnable() {
     logger.error('[DIAGNOSTIC]', 'handleEnable - e', e);
   } finally {
     await fetchServicesInfo();
-    store.set({
-      diagnosticsActions: {
-        ...diagnosticsActions,
-        enable: { loading: false },
-      },
-    });
+    setDiagnosticActionLoading('enable', false);
   }
 }
 
 async function handleDisable() {
-  const diagnosticsActions = store.get().diagnosticsActions;
-  store.set({
-    diagnosticsActions: {
-      ...diagnosticsActions,
-      disable: { loading: true },
-    },
-  });
+  setDiagnosticActionLoading('disable', true);
 
   try {
     await NetShiftShellMethods.disable();
@@ -209,23 +173,12 @@ async function handleDisable() {
     logger.error('[DIAGNOSTIC]', 'handleDisable - e', e);
   } finally {
     await fetchServicesInfo();
-    store.set({
-      diagnosticsActions: {
-        ...diagnosticsActions,
-        disable: { loading: false },
-      },
-    });
+    setDiagnosticActionLoading('disable', false);
   }
 }
 
 async function handleShowGlobalCheck() {
-  const diagnosticsActions = store.get().diagnosticsActions;
-  store.set({
-    diagnosticsActions: {
-      ...diagnosticsActions,
-      globalCheck: { loading: true },
-    },
-  });
+  setDiagnosticActionLoading('globalCheck', true);
 
   try {
     const globalCheck = await NetShiftShellMethods.globalCheck();
@@ -243,23 +196,12 @@ async function handleShowGlobalCheck() {
     logger.error('[DIAGNOSTIC]', 'handleShowGlobalCheck - e', e);
     showToast(_('Failed to execute!'), 'error');
   } finally {
-    store.set({
-      diagnosticsActions: {
-        ...diagnosticsActions,
-        globalCheck: { loading: false },
-      },
-    });
+    setDiagnosticActionLoading('globalCheck', false);
   }
 }
 
 async function handleViewLogs() {
-  const diagnosticsActions = store.get().diagnosticsActions;
-  store.set({
-    diagnosticsActions: {
-      ...diagnosticsActions,
-      viewLogs: { loading: true },
-    },
-  });
+  setDiagnosticActionLoading('viewLogs', true);
 
   try {
     const viewLogs = await NetShiftShellMethods.checkLogs();
@@ -277,23 +219,12 @@ async function handleViewLogs() {
     logger.error('[DIAGNOSTIC]', 'handleViewLogs - e', e);
     showToast(_('Failed to execute!'), 'error');
   } finally {
-    store.set({
-      diagnosticsActions: {
-        ...diagnosticsActions,
-        viewLogs: { loading: false },
-      },
-    });
+    setDiagnosticActionLoading('viewLogs', false);
   }
 }
 
 async function handleShowSingBoxConfig() {
-  const diagnosticsActions = store.get().diagnosticsActions;
-  store.set({
-    diagnosticsActions: {
-      ...diagnosticsActions,
-      showSingBoxConfig: { loading: true },
-    },
-  });
+  setDiagnosticActionLoading('showSingBoxConfig', true);
 
   try {
     const showSingBoxConfig = await NetShiftShellMethods.showSingBoxConfig();
@@ -318,23 +249,12 @@ async function handleShowSingBoxConfig() {
     logger.error('[DIAGNOSTIC]', 'handleShowSingBoxConfig - e', e);
     showToast(_('Failed to execute!'), 'error');
   } finally {
-    store.set({
-      diagnosticsActions: {
-        ...diagnosticsActions,
-        showSingBoxConfig: { loading: false },
-      },
-    });
+    setDiagnosticActionLoading('showSingBoxConfig', false);
   }
 }
 
 async function handleClearSubscriptionCache() {
-  const diagnosticsActions = store.get().diagnosticsActions;
-  store.set({
-    diagnosticsActions: {
-      ...diagnosticsActions,
-      clearSubscriptionCache: { loading: true },
-    },
-  });
+  setDiagnosticActionLoading('clearSubscriptionCache', true);
 
   showToast(
     _('Clearing subscription cache and re-downloading… this may take a minute'),
@@ -359,12 +279,7 @@ async function handleClearSubscriptionCache() {
     showToast(_('Failed to clear subscription cache'), 'error');
   } finally {
     await fetchServicesInfo();
-    store.set({
-      diagnosticsActions: {
-        ...diagnosticsActions,
-        clearSubscriptionCache: { loading: false },
-      },
-    });
+    setDiagnosticActionLoading('clearSubscriptionCache', false);
     store.reset(['diagnosticsChecks']);
   }
 }
@@ -406,42 +321,47 @@ function renderDiagnosticAvailableActionsWidget() {
     diagnosticsActions.start.loading ||
     diagnosticsActions.stop.loading;
 
+  const canManage =
+    typeof L !== 'undefined' && typeof L.hasViewPermission === 'function'
+      ? L.hasViewPermission()
+      : true;
+
   const container = document.getElementById('pdk_diagnostic-page-actions');
 
   const renderedActions = renderAvailableActions({
     restart: {
       loading: diagnosticsActions.restart.loading,
-      visible: true,
+      visible: canManage,
       onClick: handleRestart,
       disabled: atLeastOneServiceCommandLoading,
     },
     start: {
       loading: diagnosticsActions.start.loading,
-      visible: !singBoxRunning,
+      visible: canManage && !singBoxRunning,
       onClick: handleStart,
       disabled: atLeastOneServiceCommandLoading,
     },
     stop: {
       loading: diagnosticsActions.stop.loading,
-      visible: singBoxRunning,
+      visible: canManage && singBoxRunning,
       onClick: handleStop,
       disabled: atLeastOneServiceCommandLoading,
     },
     enable: {
       loading: diagnosticsActions.enable.loading,
-      visible: !netshiftEnabled,
+      visible: canManage && !netshiftEnabled,
       onClick: handleEnable,
       disabled: atLeastOneServiceCommandLoading,
     },
     disable: {
       loading: diagnosticsActions.disable.loading,
-      visible: netshiftEnabled,
+      visible: canManage && netshiftEnabled,
       onClick: handleDisable,
       disabled: atLeastOneServiceCommandLoading,
     },
     globalCheck: {
       loading: diagnosticsActions.globalCheck.loading,
-      visible: true,
+      visible: canManage,
       onClick: handleShowGlobalCheck,
       disabled: atLeastOneServiceCommandLoading,
     },
@@ -459,7 +379,7 @@ function renderDiagnosticAvailableActionsWidget() {
     },
     clearSubscriptionCache: {
       loading: diagnosticsActions.clearSubscriptionCache.loading,
-      visible: true,
+      visible: canManage,
       onClick: handleClearSubscriptionCache,
       disabled: atLeastOneServiceCommandLoading,
     },
@@ -530,6 +450,14 @@ async function onStoreUpdate(
   }
 }
 
+async function runCheckSafely(fn: () => Promise<void>) {
+  try {
+    await fn();
+  } catch (e) {
+    logger.error('[DIAGNOSTIC]', 'runChecks step failed', e);
+  }
+}
+
 async function runChecks() {
   try {
     store.set({
@@ -537,17 +465,12 @@ async function runChecks() {
       diagnosticsChecks: loadingDiagnosticsChecksStore.diagnosticsChecks,
     });
 
-    await runDnsCheck();
-
-    await runSingBoxCheck();
-
-    await runNftCheck();
-
-    await runSectionsCheck();
-
-    await runFakeIPCheck();
-
-    await runEnvironmentCheck();
+    await runCheckSafely(runDnsCheck);
+    await runCheckSafely(runSingBoxCheck);
+    await runCheckSafely(runNftCheck);
+    await runCheckSafely(runSectionsCheck);
+    await runCheckSafely(runFakeIPCheck);
+    await runCheckSafely(runEnvironmentCheck);
   } catch (e) {
     logger.error('[DIAGNOSTIC]', 'runChecks - e', e);
   } finally {

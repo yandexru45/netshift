@@ -4,7 +4,7 @@ import { normalizeCompiledVersion } from '../../../helpers/normalizeCompiledVers
 import { showToast } from '../../../helpers/showToast';
 import { renderRotateCcwIcon24, renderSearchIcon24 } from '../../../icons';
 import { renderButton } from '../../../partials';
-import { NetShiftShellMethods } from '../../methods';
+import { NetShiftShellMethods, loadCoreCapabilities } from '../../methods';
 import { logger, store, StoreType } from '../../services';
 import { NetShift } from '../../types';
 import {
@@ -214,7 +214,7 @@ async function runSingBoxMutation(
 
       showToast(`${changed} ${result.version || ''}`.trim(), 'success');
       resetCheckResult(component);
-      await fetchSystemInfo();
+      await Promise.all([fetchSystemInfo(), loadCoreCapabilities()]);
     } else {
       logger.error('[MANAGER]', 'runSingBoxMutation failed', result);
       showToast(result.message || _('Failed to execute!'), 'error');
@@ -287,7 +287,7 @@ async function runNaiveAction(
         'success',
       );
       resetCheckResult('naive');
-      await fetchSystemInfo();
+      await Promise.all([fetchSystemInfo(), loadCoreCapabilities()]);
     } else {
       logger.error('[MANAGER]', 'runNaiveAction failed', result);
       showToast(result.message || _('Failed to execute!'), 'error');
@@ -399,6 +399,10 @@ function renderComponentTag(tag: ManagerCardTag) {
 }
 
 function renderComponentCard(card: ManagerCardDescriptor) {
+  const canManage =
+    typeof L !== 'undefined' && typeof L.hasViewPermission === 'function'
+      ? L.hasViewPermission()
+      : true;
   const managerActions = store.get().managerActions;
   const anyActionLoading = isAnyActionLoading();
   const systemInfoLoading = isSystemInfoLoading();
@@ -460,6 +464,7 @@ function renderComponentCard(card: ManagerCardDescriptor) {
               : renderRotateCcwIcon24,
           loading,
           disabled:
+            !canManage ||
             systemInfoLoading ||
             card.actionsDisabled ||
             (anyActionLoading && !loading),
@@ -592,7 +597,7 @@ function onPageMount() {
 function onPageUnmount() {
   managerMounted = false;
   store.unsubscribe(onStoreUpdate);
-  store.reset(['managerActions', 'managerChecks']);
+  store.reset(['managerChecks']);
 }
 
 function registerLifecycleListeners() {

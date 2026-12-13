@@ -206,6 +206,50 @@ _auto_update_component_job_running() {
     return 1
 }
 
+# Acquires the auto-update lock directory, reclaiming a stale lock left behind
+# by a killed/crashed run whose PID is no longer alive.
+_auto_update_lock_acquire() {
+    local owner="" stale
+
+    mkdir -p "${AUTO_UPDATE_LOCK_DIR%/*}" 2> /dev/null
+    while ! mkdir "$AUTO_UPDATE_LOCK_DIR" 2> /dev/null; do
+        owner="$(cat "$AUTO_UPDATE_LOCK_DIR/pid" 2> /dev/null)"
+        case "$owner" in
+        '' | *[!0-9]*)
+            if [ -n "$(find "$AUTO_UPDATE_LOCK_DIR" -maxdepth 0 -mmin +60 2> /dev/null)" ]; then
+                stale="${AUTO_UPDATE_LOCK_DIR}.stale.$$"
+                mv "$AUTO_UPDATE_LOCK_DIR" "$stale" 2> /dev/null && rm -rf "$stale"
+                continue
+            fi
+            return 1
+            ;;
+        *)
+            if kill -0 "$owner" 2> /dev/null; then
+                return 1
+            fi
+            stale="${AUTO_UPDATE_LOCK_DIR}.stale.$$"
+            if mv "$AUTO_UPDATE_LOCK_DIR" "$stale" 2> /dev/null; then
+                if [ "$(cat "$stale/pid" 2> /dev/null)" = "$owner" ]; then
+                    rm -rf "$stale"
+                else
+                    [ -e "$AUTO_UPDATE_LOCK_DIR" ] || mv "$stale" "$AUTO_UPDATE_LOCK_DIR" 2> /dev/null || rm -rf "$stale"
+                fi
+            fi
+            ;;
+        esac
+    done
+    printf '%s\n' "$$" > "$AUTO_UPDATE_LOCK_DIR/pid" 2> /dev/null || {
+        rm -rf "$AUTO_UPDATE_LOCK_DIR" 2> /dev/null
+        return 1
+    }
+    return 0
+}
+
+_auto_update_lock_release() {
+    [ "$(cat "$AUTO_UPDATE_LOCK_DIR/pid" 2> /dev/null)" = "$$" ] && rm -rf "$AUTO_UPDATE_LOCK_DIR" 2> /dev/null
+    return 0
+}
+
 # Entry point: `netshift auto_update <trigger>`. boot and scheduled runs need the option
 # auto_update; `now` runs anyway (from the command line).
 auto_update_run() {
@@ -216,12 +260,12 @@ auto_update_run() {
         return 0
     fi
 
-    if ! mkdir "$AUTO_UPDATE_LOCK_DIR" 2> /dev/null; then
+    if ! _auto_update_lock_acquire; then
         log "Automatic update: another run is in progress" "info"
         return 0
     fi
     # shellcheck disable=SC2064
-    trap "rmdir '$AUTO_UPDATE_LOCK_DIR' 2> /dev/null" EXIT INT TERM
+    trap "_auto_update_lock_release" EXIT INT TERM
 
     AUTO_UPDATE_RESULTS="[]"
     AUTO_UPDATE_NEW_BAD="{}"
@@ -238,7 +282,7 @@ auto_update_run() {
     fi
 
     _auto_update_save_state "$trigger"
-    rmdir "$AUTO_UPDATE_LOCK_DIR" 2> /dev/null
+    _auto_update_lock_release
     trap - EXIT INT TERM
     return 0
 }

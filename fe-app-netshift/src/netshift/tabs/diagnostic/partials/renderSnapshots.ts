@@ -24,6 +24,10 @@ function labelText(snapshot: ConfigSnapshot) {
 }
 
 export function renderSnapshots() {
+  const canManage =
+    typeof L !== 'undefined' && typeof L.hasViewPermission === 'function'
+      ? L.hasViewPermission()
+      : true;
   const list = E('div', { class: 'pdk_diagnostic-page__snapshots__list' });
   const message = E('div', {
     class: 'pdk_diagnostic-page__snapshots__message',
@@ -53,7 +57,7 @@ export function renderSnapshots() {
                       : labelText(snapshot),
                   ),
                 ]),
-                snapshot.current
+                !canManage || snapshot.current
                   ? E('span', {})
                   : renderButton({
                       text: _('Restore'),
@@ -114,9 +118,13 @@ export function renderSnapshots() {
     ),
     list,
     message,
-    renderButton({
-      text: _('Save a snapshot now'),
-      onClick: () => void save(),
-    }),
+    ...(canManage
+      ? [
+          renderButton({
+            text: _('Save a snapshot now'),
+            onClick: () => void save(),
+          }),
+        ]
+      : []),
   ]);
 }

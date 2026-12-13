@@ -517,25 +517,34 @@ export const NetShiftShellMethods = {
 
     const jobId = start.job_id;
 
-    return pollSingBoxComponentAction(async () => {
-      try {
-        const statusResponse = await executeShellCommand({
-          command: '/usr/bin/netshift',
-          args: ['component_action_status', jobId],
-        });
+    return pollSingBoxComponentAction(
+      async () => {
+        try {
+          const statusResponse = await executeShellCommand({
+            command: '/usr/bin/netshift',
+            args: ['component_action_status', jobId],
+          });
 
-        if (!statusResponse.stdout) {
+          if (!statusResponse.stdout) {
+            return { running: true } as ComponentActionStatus;
+          }
+
+          return (
+            parseComponentActionStatus(statusResponse.stdout) ??
+            ({ running: true } as ComponentActionStatus)
+          );
+        } catch (_e) {
           return { running: true } as ComponentActionStatus;
         }
-
-        return (
-          parseComponentActionStatus(statusResponse.stdout) ??
-          ({ running: true } as ComponentActionStatus)
-        );
-      } catch (_e) {
-        return { running: true } as ComponentActionStatus;
-      }
-    });
+      },
+      undefined,
+      undefined,
+      undefined,
+      {
+        failed: _('Failed to read NaiveProxy action status'),
+        timedOut: _('NaiveProxy action timed out'),
+      },
+    );
   },
   // Clear subscription cache (async) — task-039/040 contract:
   // component_action_async subscription clear_cache + component_action_status
@@ -574,18 +583,27 @@ export const NetShiftShellMethods = {
 
     const jobId = start.job_id;
 
-    return pollSingBoxComponentAction(async () => {
-      const statusResponse = await executeShellCommand({
-        command: '/usr/bin/netshift',
-        args: ['component_action_status', jobId],
-      });
+    return pollSingBoxComponentAction(
+      async () => {
+        const statusResponse = await executeShellCommand({
+          command: '/usr/bin/netshift',
+          args: ['component_action_status', jobId],
+        });
 
-      if (!statusResponse.stdout) {
-        return null;
-      }
+        if (!statusResponse.stdout) {
+          return null;
+        }
 
-      return parseComponentActionStatus(statusResponse.stdout);
-    });
+        return parseComponentActionStatus(statusResponse.stdout);
+      },
+      undefined,
+      undefined,
+      undefined,
+      {
+        failed: _('Failed to read subscription cache status'),
+        timedOut: _('Clearing subscription cache timed out'),
+      },
+    );
   },
   // Refresh every subscription feed (async): `component_action_async
   // subscription update` → start+poll. Does NOT wipe the cache, so it is the
@@ -649,27 +667,36 @@ export const NetShiftShellMethods = {
 
     const jobId = start.job_id;
 
-    return pollSingBoxComponentAction(async () => {
-      // Lenient mid-job polling: any exec/parse error AFTER a successful start
-      // is reported as "still running" so the binary swap doesn't end the loop
-      // prematurely. The MAX_POLLS backstop still bounds the loop.
-      try {
-        const statusResponse = await executeShellCommand({
-          command: '/usr/bin/netshift',
-          args: ['component_action_status', jobId],
-        });
+    return pollSingBoxComponentAction(
+      async () => {
+        // Lenient mid-job polling: any exec/parse error AFTER a successful start
+        // is reported as "still running" so the binary swap doesn't end the loop
+        // prematurely. The MAX_POLLS backstop still bounds the loop.
+        try {
+          const statusResponse = await executeShellCommand({
+            command: '/usr/bin/netshift',
+            args: ['component_action_status', jobId],
+          });
 
-        if (!statusResponse.stdout) {
+          if (!statusResponse.stdout) {
+            return { running: true } as ComponentActionStatus;
+          }
+
+          return (
+            parseComponentActionStatus(statusResponse.stdout) ??
+            ({ running: true } as ComponentActionStatus)
+          );
+        } catch (_e) {
           return { running: true } as ComponentActionStatus;
         }
-
-        return (
-          parseComponentActionStatus(statusResponse.stdout) ??
-          ({ running: true } as ComponentActionStatus)
-        );
-      } catch (_e) {
-        return { running: true } as ComponentActionStatus;
-      }
-    });
+      },
+      undefined,
+      undefined,
+      undefined,
+      {
+        failed: _('Self-update failed'),
+        timedOut: _('NetShift self-update timed out'),
+      },
+    );
   },
 };

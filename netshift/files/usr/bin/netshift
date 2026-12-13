@@ -1685,6 +1685,8 @@ start_main() {
 
     migration
 
+    updates_ensure_sing_box_pin
+
     foreach_active_section process_validate_service "section"
 
     br_netfilter_disable

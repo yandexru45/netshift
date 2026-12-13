@@ -1,6 +1,7 @@
 import { ValidationResult } from './types';
 import { validateDomain } from './validateDomain';
 import { validateIPV4 } from './validateIp';
+import { stripUrlFragment } from './proxyUrlUtils';
 
 // NaiveProxy link: naive+https://user:pass@host[:port], naive+quic://..., or a
 // plain https://user:pass@host[:port] (an https link with a login is how a
@@ -20,7 +21,7 @@ export function validateNaiveUrl(url: string): ValidationResult {
     message,
   });
 
-  if (/\s/.test(url)) {
+  if (/\s/.test(stripUrlFragment(url))) {
     return invalid(_('Invalid NaiveProxy URL: must not contain spaces'));
   }
 

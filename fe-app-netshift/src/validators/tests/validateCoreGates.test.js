@@ -44,4 +44,39 @@ describe('links the core cannot carry', () => {
     setCoreCapabilities(parseCoreCapabilities({ vmess: true }));
     expect(validateProxyUrl(VMESS).valid).toBe(true);
   });
+
+  it('XHTTP and splithttp are refused when xhttp capability is false', () => {
+    setCoreCapabilities(parseCoreCapabilities({ xhttp: false }));
+    expect(
+      validateProxyUrl(
+        'vless://11111111-2222-3333-4444-555555555555@example.com:443?type=xhttp&security=tls',
+      ).valid,
+    ).toBe(false);
+    expect(
+      validateProxyUrl(
+        'vless://11111111-2222-3333-4444-555555555555@example.com:443?type=splithttp&security=tls',
+      ).valid,
+    ).toBe(false);
+  });
+
+  it('XHTTP and splithttp pass when xhttp capability is true', () => {
+    setCoreCapabilities(parseCoreCapabilities({ xhttp: true }));
+    expect(
+      validateProxyUrl(
+        'vless://11111111-2222-3333-4444-555555555555@example.com:443?type=xhttp&security=tls',
+      ).valid,
+    ).toBe(true);
+    expect(
+      validateProxyUrl(
+        'vless://11111111-2222-3333-4444-555555555555@example.com:443?type=splithttp&security=tls',
+      ).valid,
+    ).toBe(true);
+  });
+
+  it('NaiveProxy is refused when naive capability is false', () => {
+    setCoreCapabilities(parseCoreCapabilities({ naive: false }));
+    expect(
+      validateProxyUrl('naive+https://user:pass@example.com:443').valid,
+    ).toBe(false);
+  });
 });

@@ -317,6 +317,37 @@ function bulkValidate(values, validate) {
   };
 }
 
+// src/validators/proxyUrlUtils.ts
+function stripUrlFragment(url) {
+  const hashIndex = url.indexOf("#");
+  return hashIndex === -1 ? url : url.slice(0, hashIndex);
+}
+function splitHostPort(hostPort) {
+  if (hostPort.startsWith("[")) {
+    const closeIndex = hostPort.indexOf("]");
+    if (closeIndex === -1) {
+      return { host: "", port: void 0 };
+    }
+    const host = hostPort.slice(0, closeIndex + 1);
+    const rest = hostPort.slice(closeIndex + 1);
+    if (rest === "") {
+      return { host, port: void 0 };
+    }
+    if (rest.startsWith(":")) {
+      return { host, port: rest.slice(1) };
+    }
+    return { host: "", port: void 0 };
+  }
+  const colonIndex = hostPort.indexOf(":");
+  if (colonIndex === -1) {
+    return { host: hostPort, port: void 0 };
+  }
+  return {
+    host: hostPort.slice(0, colonIndex),
+    port: hostPort.slice(colonIndex + 1)
+  };
+}
+
 // src/validators/validateShadowsocksUrl.ts
 function validateShadowsocksUrl(url) {
   if (!url.startsWith("ss://")) {
@@ -326,7 +357,7 @@ function validateShadowsocksUrl(url) {
     };
   }
   try {
-    if (!url || /\s/.test(url)) {
+    if (!url || /\s/.test(stripUrlFragment(url))) {
       return {
         valid: false,
         message: _("Invalid Shadowsocks URL: must not contain spaces")
@@ -367,7 +398,7 @@ function validateShadowsocksUrl(url) {
         message: _("Invalid Shadowsocks URL: missing server address")
       };
     }
-    const [server, portAndRest] = serverPart.split(":");
+    const { host: server, port: portAndRest } = splitHostPort(serverPart);
     if (!server) {
       return {
         valid: false,
@@ -414,6 +445,60 @@ function parseQueryString(query) {
   );
 }
 
+// src/helpers/coreCapabilities.ts
+var UNKNOWN_CORE_CAPABILITIES = {
+  version: "",
+  variant: "stock",
+  quic: true,
+  utls: true,
+  naive: true,
+  naive_core: false,
+  naive_client: false,
+  dns_pool: true,
+  extended: true,
+  vmess: true,
+  xhttp: true,
+  vless_encryption: true,
+  reality_mlkem: true
+};
+function parseCoreCapabilities(input) {
+  let data = input;
+  if (typeof input === "string") {
+    try {
+      data = JSON.parse(input);
+    } catch {
+      return { ...UNKNOWN_CORE_CAPABILITIES };
+    }
+  }
+  if (!data || typeof data !== "object") {
+    return { ...UNKNOWN_CORE_CAPABILITIES };
+  }
+  const value = data;
+  const flag = (key) => typeof value[key] === "boolean" ? value[key] : UNKNOWN_CORE_CAPABILITIES[key];
+  return {
+    version: typeof value.version === "string" ? value.version : "",
+    variant: typeof value.variant === "string" ? value.variant : "stock",
+    quic: flag("quic"),
+    utls: flag("utls"),
+    naive: flag("naive"),
+    naive_core: flag("naive_core"),
+    naive_client: flag("naive_client"),
+    dns_pool: flag("dns_pool"),
+    extended: flag("extended"),
+    vmess: flag("vmess"),
+    xhttp: flag("xhttp"),
+    vless_encryption: flag("vless_encryption"),
+    reality_mlkem: flag("reality_mlkem")
+  };
+}
+var current = { ...UNKNOWN_CORE_CAPABILITIES };
+function setCoreCapabilities(value) {
+  current = value;
+}
+function getCoreCapabilities() {
+  return current;
+}
+
 // src/validators/validateVlessUrl.ts
 function validateVlessUrl(url) {
   try {
@@ -422,7 +507,7 @@ function validateVlessUrl(url) {
         valid: false,
         message: "Invalid VLESS URL: must start with vless://"
       };
-    if (/\s/.test(url))
+    if (/\s/.test(stripUrlFragment(url)))
       return {
         valid: false,
         message: "Invalid VLESS URL: must not contain spaces"
@@ -440,7 +525,7 @@ function validateVlessUrl(url) {
       return { valid: false, message: "Invalid VLESS URL: missing UUID" };
     if (!hostPortPart)
       return { valid: false, message: "Invalid VLESS URL: missing server" };
-    const [host, port] = hostPortPart.split(":");
+    const { host, port } = splitHostPort(hostPortPart);
     if (!host)
       return { valid: false, message: "Invalid VLESS URL: missing hostname" };
     if (!port)
@@ -466,6 +551,7 @@ function validateVlessUrl(url) {
       "http",
       "httpupgrade",
       "xhttp",
+      "splithttp",
       "ws",
       "kcp"
     ];
@@ -480,6 +566,12 @@ function validateVlessUrl(url) {
         valid: false,
         message: "Invalid VLESS URL: unsupported or missing security"
       };
+    if ((params.type === "xhttp" || params.type === "splithttp") && !getCoreCapabilities().xhttp) {
+      return {
+        valid: false,
+        message: _("XHTTP transport needs the sing-box-extended core")
+      };
+    }
     if (params.security === "reality") {
       if (!params.pbk)
         return {
@@ -523,7 +615,7 @@ function validateTrojanUrl(url) {
         message: _("Invalid Trojan URL: must start with trojan://")
       };
     }
-    if (!url || /\s/.test(url)) {
+    if (!url || /\s/.test(stripUrlFragment(url))) {
       return {
         valid: false,
         message: _("Invalid Trojan URL: must not contain spaces")
@@ -545,7 +637,7 @@ function validateTrojanUrl(url) {
         valid: false,
         message: "Invalid Trojan URL: missing hostname and port"
       };
-    const [host, port] = hostPortPart.split(":");
+    const { host, port } = splitHostPort(hostPortPart);
     if (!host)
       return { valid: false, message: "Invalid Trojan URL: missing hostname" };
     if (!port)
@@ -573,7 +665,7 @@ function validateSocksUrl(url) {
         )
       };
     }
-    if (!url || /\s/.test(url)) {
+    if (!url || /\s/.test(stripUrlFragment(url))) {
       return {
         valid: false,
         message: _("Invalid SOCKS URL: must not contain spaces")
@@ -597,7 +689,7 @@ function validateSocksUrl(url) {
         message: _("Invalid SOCKS URL: missing host and port")
       };
     }
-    const [host, port] = hostPortPart.split(":");
+    const { host, port } = splitHostPort(hostPortPart);
     if (!host) {
       return {
         valid: false,
@@ -615,8 +707,9 @@ function validateSocksUrl(url) {
       };
     }
     const ipv4Result = validateIPV4(host);
+    const ipv6Result = host.startsWith("[") ? validateIPV6(host) : { valid: false };
     const domainResult = validateDomain(host);
-    if (!ipv4Result.valid && !domainResult.valid) {
+    if (!ipv4Result.valid && !ipv6Result.valid && !domainResult.valid) {
       return {
         valid: false,
         message: _("Invalid SOCKS URL: invalid host format")
@@ -638,7 +731,7 @@ function validateHysteria2Url(url) {
         valid: false,
         message: _("Invalid HY2 URL: must start with hysteria2:// or hy2://")
       };
-    if (/\s/.test(url))
+    if (/\s/.test(stripUrlFragment(url)))
       return {
         valid: false,
         message: _("Invalid HY2 URL: must not contain spaces")
@@ -660,7 +753,7 @@ function validateHysteria2Url(url) {
         valid: false,
         message: _("Invalid HY2 URL: missing host & port")
       };
-    const [host, port] = hostPortPart.split(":");
+    const { host, port } = splitHostPort(hostPortPart);
     if (!host)
       return { valid: false, message: _("Invalid HY2 URL: missing host") };
     if (!port)
@@ -792,7 +885,7 @@ function validateNaiveUrl(url) {
     valid: false,
     message
   });
-  if (/\s/.test(url)) {
+  if (/\s/.test(stripUrlFragment(url))) {
     return invalid(_("Invalid NaiveProxy URL: must not contain spaces"));
   }
   const body = url.replace(/^(naive(\+https|\+quic)?|https):\/\//, "");
@@ -835,7 +928,7 @@ function validateCredentialUrl(url, scheme, title) {
     valid: false,
     message: _(message)
   });
-  if (/\s/.test(url)) {
+  if (/\s/.test(stripUrlFragment(url))) {
     return invalid(`Invalid ${title} URL: must not contain spaces`);
   }
   const body = url.slice(`${scheme}://`.length);
@@ -866,60 +959,6 @@ function validateTuicUrl(url) {
 }
 function validateAnytlsUrl(url) {
   return validateCredentialUrl(url, "anytls", "AnyTLS");
-}
-
-// src/helpers/coreCapabilities.ts
-var UNKNOWN_CORE_CAPABILITIES = {
-  version: "",
-  variant: "stock",
-  quic: true,
-  utls: true,
-  naive: true,
-  naive_core: false,
-  naive_client: false,
-  dns_pool: true,
-  extended: true,
-  vmess: true,
-  xhttp: true,
-  vless_encryption: true,
-  reality_mlkem: true
-};
-function parseCoreCapabilities(input) {
-  let data = input;
-  if (typeof input === "string") {
-    try {
-      data = JSON.parse(input);
-    } catch {
-      return { ...UNKNOWN_CORE_CAPABILITIES };
-    }
-  }
-  if (!data || typeof data !== "object") {
-    return { ...UNKNOWN_CORE_CAPABILITIES };
-  }
-  const value = data;
-  const flag = (key) => typeof value[key] === "boolean" ? value[key] : UNKNOWN_CORE_CAPABILITIES[key];
-  return {
-    version: typeof value.version === "string" ? value.version : "",
-    variant: typeof value.variant === "string" ? value.variant : "stock",
-    quic: flag("quic"),
-    utls: flag("utls"),
-    naive: flag("naive"),
-    naive_core: flag("naive_core"),
-    naive_client: flag("naive_client"),
-    dns_pool: flag("dns_pool"),
-    extended: flag("extended"),
-    vmess: flag("vmess"),
-    xhttp: flag("xhttp"),
-    vless_encryption: flag("vless_encryption"),
-    reality_mlkem: flag("reality_mlkem")
-  };
-}
-var current = { ...UNKNOWN_CORE_CAPABILITIES };
-function setCoreCapabilities(value) {
-  current = value;
-}
-function getCoreCapabilities() {
-  return current;
 }
 
 // src/validators/validateProxyUrl.ts
@@ -968,6 +1007,14 @@ function validateProxyUrl(url) {
     return validateAnytlsUrl(trimmedUrl);
   }
   if (isNaiveUrl(trimmedUrl)) {
+    if (!getCoreCapabilities().naive) {
+      return {
+        valid: false,
+        message: _(
+          "NaiveProxy needs sing-box with naive support or the NaiveProxy client"
+        )
+      };
+    }
     return validateNaiveUrl(trimmedUrl);
   }
   return {
@@ -1685,20 +1732,29 @@ var NetShiftShellMethods = {
       };
     }
     const jobId = start.job_id;
-    return pollSingBoxComponentAction(async () => {
-      try {
-        const statusResponse = await executeShellCommand({
-          command: "/usr/bin/netshift",
-          args: ["component_action_status", jobId]
-        });
-        if (!statusResponse.stdout) {
+    return pollSingBoxComponentAction(
+      async () => {
+        try {
+          const statusResponse = await executeShellCommand({
+            command: "/usr/bin/netshift",
+            args: ["component_action_status", jobId]
+          });
+          if (!statusResponse.stdout) {
+            return { running: true };
+          }
+          return parseComponentActionStatus(statusResponse.stdout) ?? { running: true };
+        } catch (_e) {
           return { running: true };
         }
-        return parseComponentActionStatus(statusResponse.stdout) ?? { running: true };
-      } catch (_e) {
-        return { running: true };
+      },
+      void 0,
+      void 0,
+      void 0,
+      {
+        failed: _("Failed to read NaiveProxy action status"),
+        timedOut: _("NaiveProxy action timed out")
       }
-    });
+    );
   },
   // Clear subscription cache (async) — task-039/040 contract:
   // component_action_async subscription clear_cache + component_action_status
@@ -1729,16 +1785,25 @@ var NetShiftShellMethods = {
       };
     }
     const jobId = start.job_id;
-    return pollSingBoxComponentAction(async () => {
-      const statusResponse = await executeShellCommand({
-        command: "/usr/bin/netshift",
-        args: ["component_action_status", jobId]
-      });
-      if (!statusResponse.stdout) {
-        return null;
+    return pollSingBoxComponentAction(
+      async () => {
+        const statusResponse = await executeShellCommand({
+          command: "/usr/bin/netshift",
+          args: ["component_action_status", jobId]
+        });
+        if (!statusResponse.stdout) {
+          return null;
+        }
+        return parseComponentActionStatus(statusResponse.stdout);
+      },
+      void 0,
+      void 0,
+      void 0,
+      {
+        failed: _("Failed to read subscription cache status"),
+        timedOut: _("Clearing subscription cache timed out")
       }
-      return parseComponentActionStatus(statusResponse.stdout);
-    });
+    );
   },
   // Refresh every subscription feed (async): `component_action_async
   // subscription update` → start+poll. Does NOT wipe the cache, so it is the
@@ -1791,20 +1856,29 @@ var NetShiftShellMethods = {
       };
     }
     const jobId = start.job_id;
-    return pollSingBoxComponentAction(async () => {
-      try {
-        const statusResponse = await executeShellCommand({
-          command: "/usr/bin/netshift",
-          args: ["component_action_status", jobId]
-        });
-        if (!statusResponse.stdout) {
+    return pollSingBoxComponentAction(
+      async () => {
+        try {
+          const statusResponse = await executeShellCommand({
+            command: "/usr/bin/netshift",
+            args: ["component_action_status", jobId]
+          });
+          if (!statusResponse.stdout) {
+            return { running: true };
+          }
+          return parseComponentActionStatus(statusResponse.stdout) ?? { running: true };
+        } catch (_e) {
           return { running: true };
         }
-        return parseComponentActionStatus(statusResponse.stdout) ?? { running: true };
-      } catch (_e) {
-        return { running: true };
+      },
+      void 0,
+      void 0,
+      void 0,
+      {
+        failed: _("Self-update failed"),
+        timedOut: _("NetShift self-update timed out")
       }
-    });
+    );
   }
 };
 
@@ -7901,6 +7975,7 @@ function labelText(snapshot) {
   }
 }
 function renderSnapshots() {
+  const canManage = typeof L !== "undefined" && typeof L.hasViewPermission === "function" ? L.hasViewPermission() : true;
   const list = E("div", { class: "pdk_diagnostic-page__snapshots__list" });
   const message = E("div", {
     class: "pdk_diagnostic-page__snapshots__message"
@@ -7923,7 +7998,7 @@ function renderSnapshots() {
                 snapshot.current ? `${labelText(snapshot)} \xB7 ${_("same as now")}` : labelText(snapshot)
               )
             ]),
-            snapshot.current ? E("span", {}) : renderButton({
+            !canManage || snapshot.current ? E("span", {}) : renderButton({
               text: _("Restore"),
               onClick: () => void restore(snapshot)
             })
@@ -7969,10 +8044,12 @@ function renderSnapshots() {
     ),
     list,
     message,
-    renderButton({
-      text: _("Save a snapshot now"),
-      onClick: () => void save()
-    })
+    ...canManage ? [
+      renderButton({
+        text: _("Save a snapshot now"),
+        onClick: () => void save()
+      })
+    ] : []
   ]);
 }
 
@@ -8293,14 +8370,17 @@ function renderDiagnosticRunActionWidget() {
     container.replaceChildren(renderedAction);
   });
 }
-async function handleRestart() {
+function setDiagnosticActionLoading(key, loading) {
   const diagnosticsActions = store.get().diagnosticsActions;
   store.set({
     diagnosticsActions: {
       ...diagnosticsActions,
-      restart: { loading: true }
+      [key]: { loading }
     }
   });
+}
+async function handleRestart() {
+  setDiagnosticActionLoading("restart", true);
   try {
     await NetShiftShellMethods.restart();
   } catch (e) {
@@ -8308,47 +8388,25 @@ async function handleRestart() {
   } finally {
     setTimeout(async () => {
       await fetchServicesInfo();
-      store.set({
-        diagnosticsActions: {
-          ...diagnosticsActions,
-          restart: { loading: false }
-        }
-      });
+      setDiagnosticActionLoading("restart", false);
       store.reset(["diagnosticsChecks"]);
     }, 5e3);
   }
 }
 async function handleStop() {
-  const diagnosticsActions = store.get().diagnosticsActions;
-  store.set({
-    diagnosticsActions: {
-      ...diagnosticsActions,
-      stop: { loading: true }
-    }
-  });
+  setDiagnosticActionLoading("stop", true);
   try {
     await NetShiftShellMethods.stop();
   } catch (e) {
     logger.error("[DIAGNOSTIC]", "handleStop - e", e);
   } finally {
     await fetchServicesInfo();
-    store.set({
-      diagnosticsActions: {
-        ...diagnosticsActions,
-        stop: { loading: false }
-      }
-    });
+    setDiagnosticActionLoading("stop", false);
     store.reset(["diagnosticsChecks"]);
   }
 }
 async function handleStart() {
-  const diagnosticsActions = store.get().diagnosticsActions;
-  store.set({
-    diagnosticsActions: {
-      ...diagnosticsActions,
-      start: { loading: true }
-    }
-  });
+  setDiagnosticActionLoading("start", true);
   try {
     await NetShiftShellMethods.start();
   } catch (e) {
@@ -8356,68 +8414,35 @@ async function handleStart() {
   } finally {
     setTimeout(async () => {
       await fetchServicesInfo();
-      store.set({
-        diagnosticsActions: {
-          ...diagnosticsActions,
-          start: { loading: false }
-        }
-      });
+      setDiagnosticActionLoading("start", false);
       store.reset(["diagnosticsChecks"]);
     }, 5e3);
   }
 }
 async function handleEnable() {
-  const diagnosticsActions = store.get().diagnosticsActions;
-  store.set({
-    diagnosticsActions: {
-      ...diagnosticsActions,
-      enable: { loading: true }
-    }
-  });
+  setDiagnosticActionLoading("enable", true);
   try {
     await NetShiftShellMethods.enable();
   } catch (e) {
     logger.error("[DIAGNOSTIC]", "handleEnable - e", e);
   } finally {
     await fetchServicesInfo();
-    store.set({
-      diagnosticsActions: {
-        ...diagnosticsActions,
-        enable: { loading: false }
-      }
-    });
+    setDiagnosticActionLoading("enable", false);
   }
 }
 async function handleDisable() {
-  const diagnosticsActions = store.get().diagnosticsActions;
-  store.set({
-    diagnosticsActions: {
-      ...diagnosticsActions,
-      disable: { loading: true }
-    }
-  });
+  setDiagnosticActionLoading("disable", true);
   try {
     await NetShiftShellMethods.disable();
   } catch (e) {
     logger.error("[DIAGNOSTIC]", "handleDisable - e", e);
   } finally {
     await fetchServicesInfo();
-    store.set({
-      diagnosticsActions: {
-        ...diagnosticsActions,
-        disable: { loading: false }
-      }
-    });
+    setDiagnosticActionLoading("disable", false);
   }
 }
 async function handleShowGlobalCheck() {
-  const diagnosticsActions = store.get().diagnosticsActions;
-  store.set({
-    diagnosticsActions: {
-      ...diagnosticsActions,
-      globalCheck: { loading: true }
-    }
-  });
+  setDiagnosticActionLoading("globalCheck", true);
   try {
     const globalCheck = await NetShiftShellMethods.globalCheck();
     if (globalCheck.success) {
@@ -8433,22 +8458,11 @@ async function handleShowGlobalCheck() {
     logger.error("[DIAGNOSTIC]", "handleShowGlobalCheck - e", e);
     showToast(_("Failed to execute!"), "error");
   } finally {
-    store.set({
-      diagnosticsActions: {
-        ...diagnosticsActions,
-        globalCheck: { loading: false }
-      }
-    });
+    setDiagnosticActionLoading("globalCheck", false);
   }
 }
 async function handleViewLogs() {
-  const diagnosticsActions = store.get().diagnosticsActions;
-  store.set({
-    diagnosticsActions: {
-      ...diagnosticsActions,
-      viewLogs: { loading: true }
-    }
-  });
+  setDiagnosticActionLoading("viewLogs", true);
   try {
     const viewLogs = await NetShiftShellMethods.checkLogs();
     if (viewLogs.success) {
@@ -8464,22 +8478,11 @@ async function handleViewLogs() {
     logger.error("[DIAGNOSTIC]", "handleViewLogs - e", e);
     showToast(_("Failed to execute!"), "error");
   } finally {
-    store.set({
-      diagnosticsActions: {
-        ...diagnosticsActions,
-        viewLogs: { loading: false }
-      }
-    });
+    setDiagnosticActionLoading("viewLogs", false);
   }
 }
 async function handleShowSingBoxConfig() {
-  const diagnosticsActions = store.get().diagnosticsActions;
-  store.set({
-    diagnosticsActions: {
-      ...diagnosticsActions,
-      showSingBoxConfig: { loading: true }
-    }
-  });
+  setDiagnosticActionLoading("showSingBoxConfig", true);
   try {
     const showSingBoxConfig = await NetShiftShellMethods.showSingBoxConfig();
     if (showSingBoxConfig.success) {
@@ -8502,22 +8505,11 @@ async function handleShowSingBoxConfig() {
     logger.error("[DIAGNOSTIC]", "handleShowSingBoxConfig - e", e);
     showToast(_("Failed to execute!"), "error");
   } finally {
-    store.set({
-      diagnosticsActions: {
-        ...diagnosticsActions,
-        showSingBoxConfig: { loading: false }
-      }
-    });
+    setDiagnosticActionLoading("showSingBoxConfig", false);
   }
 }
 async function handleClearSubscriptionCache() {
-  const diagnosticsActions = store.get().diagnosticsActions;
-  store.set({
-    diagnosticsActions: {
-      ...diagnosticsActions,
-      clearSubscriptionCache: { loading: true }
-    }
-  });
+  setDiagnosticActionLoading("clearSubscriptionCache", true);
   showToast(
     _("Clearing subscription cache and re-downloading\u2026 this may take a minute"),
     "info"
@@ -8539,12 +8531,7 @@ async function handleClearSubscriptionCache() {
     showToast(_("Failed to clear subscription cache"), "error");
   } finally {
     await fetchServicesInfo();
-    store.set({
-      diagnosticsActions: {
-        ...diagnosticsActions,
-        clearSubscriptionCache: { loading: false }
-      }
-    });
+    setDiagnosticActionLoading("clearSubscriptionCache", false);
     store.reset(["diagnosticsChecks"]);
   }
 }
@@ -8572,41 +8559,42 @@ function renderDiagnosticAvailableActionsWidget() {
   const netshiftEnabled = Boolean(servicesInfoWidget.data.netshift);
   const singBoxRunning = Boolean(servicesInfoWidget.data.singbox);
   const atLeastOneServiceCommandLoading = servicesInfoWidget.loading || diagnosticsActions.restart.loading || diagnosticsActions.start.loading || diagnosticsActions.stop.loading;
+  const canManage = typeof L !== "undefined" && typeof L.hasViewPermission === "function" ? L.hasViewPermission() : true;
   const container = document.getElementById("pdk_diagnostic-page-actions");
   const renderedActions = renderAvailableActions({
     restart: {
       loading: diagnosticsActions.restart.loading,
-      visible: true,
+      visible: canManage,
       onClick: handleRestart,
       disabled: atLeastOneServiceCommandLoading
     },
     start: {
       loading: diagnosticsActions.start.loading,
-      visible: !singBoxRunning,
+      visible: canManage && !singBoxRunning,
       onClick: handleStart,
       disabled: atLeastOneServiceCommandLoading
     },
     stop: {
       loading: diagnosticsActions.stop.loading,
-      visible: singBoxRunning,
+      visible: canManage && singBoxRunning,
       onClick: handleStop,
       disabled: atLeastOneServiceCommandLoading
     },
     enable: {
       loading: diagnosticsActions.enable.loading,
-      visible: !netshiftEnabled,
+      visible: canManage && !netshiftEnabled,
       onClick: handleEnable,
       disabled: atLeastOneServiceCommandLoading
     },
     disable: {
       loading: diagnosticsActions.disable.loading,
-      visible: netshiftEnabled,
+      visible: canManage && netshiftEnabled,
       onClick: handleDisable,
       disabled: atLeastOneServiceCommandLoading
     },
     globalCheck: {
       loading: diagnosticsActions.globalCheck.loading,
-      visible: true,
+      visible: canManage,
       onClick: handleShowGlobalCheck,
       disabled: atLeastOneServiceCommandLoading
     },
@@ -8624,7 +8612,7 @@ function renderDiagnosticAvailableActionsWidget() {
     },
     clearSubscriptionCache: {
       loading: diagnosticsActions.clearSubscriptionCache.loading,
-      visible: true,
+      visible: canManage,
       onClick: handleClearSubscriptionCache,
       disabled: atLeastOneServiceCommandLoading
     }
@@ -8677,18 +8665,25 @@ async function onStoreUpdate2(next, prev, diff) {
     renderDiagnosticSystemInfoWidget();
   }
 }
+async function runCheckSafely(fn) {
+  try {
+    await fn();
+  } catch (e) {
+    logger.error("[DIAGNOSTIC]", "runChecks step failed", e);
+  }
+}
 async function runChecks() {
   try {
     store.set({
       diagnosticsRunAction: { loading: true },
       diagnosticsChecks: loadingDiagnosticsChecksStore.diagnosticsChecks
     });
-    await runDnsCheck();
-    await runSingBoxCheck();
-    await runNftCheck();
-    await runSectionsCheck();
-    await runFakeIPCheck();
-    await runEnvironmentCheck();
+    await runCheckSafely(runDnsCheck);
+    await runCheckSafely(runSingBoxCheck);
+    await runCheckSafely(runNftCheck);
+    await runCheckSafely(runSectionsCheck);
+    await runCheckSafely(runFakeIPCheck);
+    await runCheckSafely(runEnvironmentCheck);
   } catch (e) {
     logger.error("[DIAGNOSTIC]", "runChecks - e", e);
   } finally {
@@ -9429,7 +9424,7 @@ async function runSingBoxMutation(component, button) {
       const changed = _("Sing-box core changed, version:");
       showToast(`${changed} ${result.version || ""}`.trim(), "success");
       resetCheckResult(component);
-      await fetchSystemInfo2();
+      await Promise.all([fetchSystemInfo2(), loadCoreCapabilities()]);
     } else {
       logger.error("[MANAGER]", "runSingBoxMutation failed", result);
       showToast(result.message || _("Failed to execute!"), "error");
@@ -9481,7 +9476,7 @@ async function runNaiveAction(button, action) {
         "success"
       );
       resetCheckResult("naive");
-      await fetchSystemInfo2();
+      await Promise.all([fetchSystemInfo2(), loadCoreCapabilities()]);
     } else {
       logger.error("[MANAGER]", "runNaiveAction failed", result);
       showToast(result.message || _("Failed to execute!"), "error");
@@ -9566,6 +9561,7 @@ function renderComponentTag(tag) {
   );
 }
 function renderComponentCard(card) {
+  const canManage = typeof L !== "undefined" && typeof L.hasViewPermission === "function" ? L.hasViewPermission() : true;
   const managerActions = store.get().managerActions;
   const anyActionLoading = isAnyActionLoading();
   const systemInfoLoading = isSystemInfoLoading();
@@ -9616,7 +9612,7 @@ function renderComponentCard(card) {
           text: action.text,
           icon: action.kind === "check" || action.kind === "check_netshift" || action.kind === "naive_check" ? renderSearchIcon24 : renderRotateCcwIcon24,
           loading,
-          disabled: systemInfoLoading || card.actionsDisabled || anyActionLoading && !loading,
+          disabled: !canManage || systemInfoLoading || card.actionsDisabled || anyActionLoading && !loading,
           onClick: () => handleManagerAction(card, action)
         });
       })
@@ -9716,7 +9712,7 @@ function onPageMount3() {
 function onPageUnmount3() {
   managerMounted = false;
   store.unsubscribe(onStoreUpdate3);
-  store.reset(["managerActions", "managerChecks"]);
+  store.reset(["managerChecks"]);
 }
 function registerLifecycleListeners3() {
   if (managerLifecycleRegistered) {

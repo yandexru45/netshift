@@ -1,6 +1,7 @@
 import { ValidationResult } from './types';
 import { validateDomain } from './validateDomain';
-import { validateIPV4 } from './validateIp';
+import { validateIPV4, validateIPV6 } from './validateIp';
+import { splitHostPort, stripUrlFragment } from './proxyUrlUtils';
 
 export function validateSocksUrl(url: string): ValidationResult {
   try {
@@ -13,7 +14,7 @@ export function validateSocksUrl(url: string): ValidationResult {
       };
     }
 
-    if (!url || /\s/.test(url)) {
+    if (!url || /\s/.test(stripUrlFragment(url))) {
       return {
         valid: false,
         message: _('Invalid SOCKS URL: must not contain spaces'),
@@ -43,7 +44,7 @@ export function validateSocksUrl(url: string): ValidationResult {
       };
     }
 
-    const [host, port] = hostPortPart.split(':');
+    const { host, port } = splitHostPort(hostPortPart);
 
     if (!host) {
       return {
@@ -65,9 +66,12 @@ export function validateSocksUrl(url: string): ValidationResult {
     }
 
     const ipv4Result = validateIPV4(host);
+    const ipv6Result = host.startsWith('[')
+      ? validateIPV6(host)
+      : { valid: false };
     const domainResult = validateDomain(host);
 
-    if (!ipv4Result.valid && !domainResult.valid) {
+    if (!ipv4Result.valid && !ipv6Result.valid && !domainResult.valid) {
       return {
         valid: false,
         message: _('Invalid SOCKS URL: invalid host format'),

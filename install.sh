@@ -512,6 +512,10 @@ main() {
             case "$release_tag" in '' | */*) release_tag="" ;; esac
             ;;
         esac
+    else
+        redirect_url=$(wget -s -T 15 -U 'netshift-installer' "$RELEASES_LATEST_REDIRECT" 2>&1 |
+            sed -n 's#.*Redirected to .*/releases/tag/\([^[:space:]]*\).*#\1#p' | head -n 1)
+        case "$redirect_url" in '' | */*) ;; *) release_tag="$redirect_url" ;; esac
     fi
 
     if [ -n "$release_tag" ]; then
@@ -533,18 +537,20 @@ main() {
     else
         # FALLBACK: scrape the api.github.com release JSON for .ipk/.apk URLs.
         if command -v curl >/dev/null 2>&1; then
-            check_response=$(curl -s "$REPO")
+            check_response=$(curl -s --connect-timeout 5 -m "$DOWNLOAD_TIMEOUT" "$REPO")
+        else
+            check_response=$(wget -qO- -T "$DOWNLOAD_TIMEOUT" "$REPO")
+        fi
 
-            if echo "$check_response" | grep -q 'API rate limit '; then
-                msg "You've reached the GitHub rate limit. Repeat in five minutes."
-                exit 1
-            fi
+        if echo "$check_response" | grep -q 'API rate limit '; then
+            msg "You've reached the GitHub rate limit. Repeat in five minutes."
+            exit 1
         fi
 
         local grep_url_pattern
         grep_url_pattern="https://[^\"[:space:]]*\.${ext}"
 
-        wget -qO- -T "$DOWNLOAD_TIMEOUT" "$REPO" | grep -o "$grep_url_pattern" | while read -r url; do
+        printf '%s\n' "$check_response" | grep -o "$grep_url_pattern" | while read -r url; do
             filename=$(basename "$url")
             download_release_asset "$url" "$filename"
         done
@@ -577,7 +583,7 @@ main() {
         fi
     done
     if [ -n "$ru" ]; then
-        if pkg_is_installed luci-i18n-netshift-ru; then
+        if [ "${HAD_RU_I18N:-0}" -eq 1 ] || pkg_is_installed luci-i18n-netshift-ru; then
                 msg "Upgrading Russian translation..."
                 pkg_remove luci-i18n-netshift*
                 pkg_install "$DOWNLOAD_DIR/$ru"
@@ -641,11 +647,7 @@ check_system() {
     # new packages. podkop never reached 0.8.0, so ANY old podkop triggers this.
     if podkop_is_installed; then
         migrate_from_podkop
-        return
-    fi
-
-    # Otherwise check existing NetShift version (just upgrading NetShift).
-    if command -v netshift > /dev/null 2>&1; then
+    elif command -v netshift > /dev/null 2>&1; then
         local version
         version=$(/usr/bin/netshift show_version 2> /dev/null)
         if [ -n "$version" ]; then
@@ -653,9 +655,10 @@ check_system() {
             local major
             local minor
             local patch
-            major=$(echo "$version" | cut -d. -f1)
-            minor=$(echo "$version" | cut -d. -f2)
-            patch=$(echo "$version" | cut -d. -f3)
+            major=$(echo "$version" | cut -d. -f1 | tr -cd '0-9')
+            minor=$(echo "$version" | cut -d. -f2 | tr -cd '0-9')
+            patch=$(echo "$version" | cut -d. -f3 | tr -cd '0-9')
+            : "${major:=0}" "${minor:=0}" "${patch:=0}"
 
             # Compare version: must be >= 0.8.0
             if [ "$major" -gt 0 ] ||
@@ -705,6 +708,9 @@ sing_box() {
     if [ "$(printf '%s\n%s\n' "$sing_box_version" "$required_version" | sort -V | head -n 1)" != "$required_version" ]; then
         msg "sing-box version $sing_box_version is older than the required version $required_version."
         msg "Removing old version..."
+        # apk del sing-box cascade-removes netshift and luci-i18n-netshift-ru:
+        # remember whether RU i18n was installed so it is upgraded without re-prompting.
+        pkg_is_installed luci-i18n-netshift-ru && HAD_RU_I18N=1
         # block_leaks would keep DNS and the guard table closed after the stop,
         # and the packages below could not be downloaded: release it for this
         # stop only (the next start arms it again).

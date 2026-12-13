@@ -2199,11 +2199,14 @@ sing_box_cm_add_inline_ruleset_rule() {
         'import "helpers" as h {"search": "/usr/lib/netshift"};
         .route.rule_set |= map(
             if .tag == $tag then
-                if has($key) then
-                    .[$key] |= h::extend_key_value(.; $value)
-                else
-                    . + { ($key): $value }
-                end
+                .rules = (if (.rules | type) == "array" and (.rules | length) > 0 then .rules else [{}] end)
+                | .rules[0] |= (
+                    if has($key) then
+                        .[$key] |= h::extend_key_value(.; $value)
+                    else
+                        . + { ($key): $value }
+                    end
+                )
             else
                 .
             end

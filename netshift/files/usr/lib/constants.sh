@@ -317,6 +317,13 @@ UPDATES_LIBCRONET_LIB="/usr/lib/libcronet.so"
 # apk world file; the stable reinstall from a package file restores the
 # sing-box entry in it.
 UPDATES_APK_WORLD="/etc/apk/world"
+# apk installed-package database (read offline to pin the installed sing-box
+# version without hitting package feeds).
+UPDATES_APK_INSTALLED_DB="/lib/apk/db/installed"
+# Marker recording a sing-box package pin/hold applied by NetShift while an
+# extended/extended-lite core is installed, so apk/opkg upgrades cannot silently
+# overwrite it with stock sing-box.
+NETSHIFT_SING_BOX_PIN_FILE="$NETSHIFT_STATE_DIR/sing-box-pkg-pin"
 # mktemp template for the directory `apk fetch` downloads the stable sing-box
 # package into. It deliberately sits on the same filesystem as the installed
 # binary (overlay) instead of the tmpfs that holds the rollback backup.
