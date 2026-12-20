@@ -27776,6 +27776,7 @@ main() {
         supportreport) test_support_report ;;
         fakeiplists) test_fakeip_rule_lists ;;
         clashwebui)  test_clash_webui ;;
+        legizrulesets) test_legiz_rule_sets ;;
         *)
             # a test by its function name, with or without the test_ prefix ("hy2_hop")
             case "$target" in
@@ -28581,6 +28582,7 @@ main() {
         supportreport) test_support_report ;;
         fakeiplists) test_fakeip_rule_lists ;;
         clashwebui)  test_clash_webui ;;
+        legizrulesets) test_legiz_rule_sets ;;
         *)
             # a test by its function name, with or without the test_ prefix ("hy2_hop")
             case "$target" in
@@ -30364,6 +30366,110 @@ EOF
     fi
 
     rm -rf "$work"
+}
+
+test_legiz_rule_sets() {
+    header "legiz-ru/sb-rule-sets community rule sets (URLs, routing, DNS, nft subnets)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift"
+    if ! command -v jq > /dev/null 2>&1; then
+        skip "jq not available"
+        return
+    fi
+    if [ ! -r "$bin" ] || [ ! -r "$lib/sing_box_config_manager.sh" ] || [ ! -r "$lib/rulesets.sh" ]; then
+        fail "netshift bin / libraries not found"
+        return
+    fi
+
+    mkdir -p /usr/lib/netshift
+    ln -sf "$lib/helpers.jq" /usr/lib/netshift/helpers.jq
+    ln -sf "$lib/helpers.sh" /usr/lib/netshift/helpers.sh
+
+    local out
+    out="$(
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        . "$lib/rulesets.sh"
+        . "$lib/sing_box_config_manager.sh"
+        log() { :; }
+        for fn in validate_service get_community_list_srs_url community_list_is_subnets_only \
+            configure_community_list_handler patch_section_route_rule_set patch_section_dns_rule_set \
+            rule_references_ruleset import_community_service_subnet_list_handler; do
+            eval "$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+        done
+
+        # 1. validate_service
+        v_ok=1
+        for s in legiz_ru_bundle legiz_rknasnblock legiz_no_russia_hosts legiz_discord_voice; do
+            validate_service "$s" || v_ok=0
+        done
+        echo "validate-valid=$v_ok"
+        if (validate_service "legiz_nonexistent") 2>/dev/null; then
+            echo "validate-invalid=accepted"
+        else
+            echo "validate-invalid=rejected"
+        fi
+
+        # 2. get_community_list_srs_url
+        echo "url-ru-bundle=$(get_community_list_srs_url legiz_ru_bundle)"
+        echo "url-rknasn=$(get_community_list_srs_url legiz_rknasnblock)"
+        echo "url-no-russia=$(get_community_list_srs_url legiz_no_russia_hosts)"
+        echo "url-discord-voice=$(get_community_list_srs_url legiz_discord_voice)"
+        echo "url-russia-inside=$(get_community_list_srs_url russia_inside)"
+
+        # 3. configure_community_list_handler
+        config_get() { eval "$1=\"${3:-}\""; }
+        get_download_detour_tag() { echo "direct-out"; }
+        base='{"dns":{"servers":[],"rules":[{"__service_tag":"fakeip-dns-rule-tag","server":"fakeip"}]},"route":{"rules":[{"__service_tag":"route-px","action":"route","outbound":"px-out"}],"rule_set":[]}}'
+
+        # domain-based legiz_ru_bundle -> route.rule_set + route rule + fakeip DNS rule
+        config="$base"
+        section_connection_type="proxy"
+        configure_community_list_handler "legiz_ru_bundle" "px" "route-px"
+        echo "bundle-rs=$(printf '%s' "$config" | jq -c '[.route.rule_set[] | {tag, url}]')"
+        echo "bundle-route=$(printf '%s' "$config" | jq -c '[.route.rules[] | select(.__service_tag == "route-px") | .rule_set] | first')"
+        echo "bundle-dns=$(printf '%s' "$config" | jq -c '[.dns.rules[] | select(.__service_tag == "fakeip-dns-rule-tag") | .rule_set] | first')"
+
+        # subnet-only legiz_rknasnblock & legiz_discord_voice -> route.rule_set + route rule ONLY (no DNS rule)
+        config="$base"
+        section_connection_type="proxy"
+        configure_community_list_handler "legiz_rknasnblock" "px" "route-px"
+        configure_community_list_handler "legiz_discord_voice" "px" "route-px"
+        echo "subnets-route=$(printf '%s' "$config" | jq -c '[.route.rules[] | select(.__service_tag == "route-px") | .rule_set] | first')"
+        echo "subnets-dns=$(printf '%s' "$config" | jq -c '[.dns.rules[] | select(.__service_tag == "fakeip-dns-rule-tag") | .rule_set // null] | first')"
+
+        # subnet-only on a dns section -> skipped completely
+        config="$base"
+        section_connection_type="dns"
+        configure_community_list_handler "legiz_rknasnblock" "corp" "route-corp"
+        echo "dnssec-rs=$(printf '%s' "$config" | jq -c '.route.rule_set')"
+
+        # 4. import_community_service_subnet_list_handler
+        import_subnets_from_remote_json_file() { echo "import-json=$1"; }
+        import_community_service_subnet_list_handler "legiz_rknasnblock"
+        import_community_service_subnet_list_handler "legiz_discord_voice"
+    )"
+
+    _lg() {
+        if printf '%s\n' "$out" | grep -qxF -- "$2"; then pass "$1"; else fail "$1" "wanted [$2] in: $(printf '%s' "$out" | tr '\n' '~')"; fi
+    }
+
+    _lg "validate_service accepts all 4 legiz_* services" "validate-valid=1"
+    _lg "validate_service rejects unknown service" "validate-invalid=rejected"
+    _lg "legiz_ru_bundle URL" "url-ru-bundle=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/ru-bundle.srs"
+    _lg "legiz_rknasnblock URL" "url-rknasn=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/rknasnblock.srs"
+    _lg "legiz_no_russia_hosts URL" "url-no-russia=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/no-russia-hosts.srs"
+    _lg "legiz_discord_voice URL" "url-discord-voice=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/discord-voice-ip-list.srs"
+    _lg "russia_inside URL unchanged" "url-russia-inside=https://github.com/itdoginfo/allow-domains/releases/latest/download/russia_inside.srs"
+    _lg "legiz_ru_bundle adds remote rule_set" 'bundle-rs=[{"tag":"px-legiz_ru_bundle-community-ruleset","url":"https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/ru-bundle.srs"}]'
+    _lg "legiz_ru_bundle attaches to route rule" 'bundle-route="px-legiz_ru_bundle-community-ruleset"'
+    _lg "legiz_ru_bundle attaches to FakeIP DNS rule" 'bundle-dns="px-legiz_ru_bundle-community-ruleset"'
+    _lg "subnet-only lists attach to route rule" 'subnets-route=["px-legiz_rknasnblock-community-ruleset","px-legiz_discord_voice-community-ruleset"]'
+    _lg "subnet-only lists do NOT attach to FakeIP DNS rule" 'subnets-dns=null'
+    _lg "subnet-only lists are skipped on dns sections" 'dnssec-rs=[]'
+    _lg "legiz_rknasnblock imports nft subnets from JSON" "import-json=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/rknasnblock.json"
+    _lg "legiz_discord_voice imports nft subnets from JSON" "import-json=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/discord-voice-ip-list.json"
 }
 
 main "$@"
