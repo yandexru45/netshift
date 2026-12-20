@@ -2276,7 +2276,8 @@ var IP_CHECK_DOMAIN = "ip.podkop.fyi";
 var REGIONAL_OPTIONS = [
   "russia_inside",
   "russia_outside",
-  "ukraine_inside"
+  "ukraine_inside",
+  "legiz_ru_bundle"
 ];
 var ALLOWED_WITH_RUSSIA_INSIDE = [
   "russia_inside",
@@ -2292,7 +2293,10 @@ var ALLOWED_WITH_RUSSIA_INSIDE = [
   "hodca",
   "roblox",
   "digitalocean",
-  "cloudfront"
+  "cloudfront",
+  "legiz_rknasnblock",
+  "legiz_no_russia_hosts",
+  "legiz_discord_voice"
 ];
 var DOMAIN_LIST_OPTIONS = {
   russia_inside: "Russia inside",
@@ -2318,7 +2322,11 @@ var DOMAIN_LIST_OPTIONS = {
   hetzner: "Hetzner ASN",
   ovh: "OVH ASN",
   digitalocean: "Digital Ocean ASN",
-  cloudfront: "CloudFront ASN"
+  cloudfront: "CloudFront ASN",
+  legiz_ru_bundle: "RU Bundle (legiz-ru)",
+  legiz_rknasnblock: "RKN ASN Block (legiz-ru)",
+  legiz_no_russia_hosts: "No Russia Hosts (legiz-ru)",
+  legiz_discord_voice: "Discord Voice IPs (legiz-ru)"
 };
 var UPDATE_INTERVAL_OPTIONS = {
   "1h": "Every hour",

@@ -12,6 +12,7 @@ export const REGIONAL_OPTIONS = [
   'russia_inside',
   'russia_outside',
   'ukraine_inside',
+  'legiz_ru_bundle',
 ];
 
 export const ALLOWED_WITH_RUSSIA_INSIDE = [
@@ -29,6 +30,9 @@ export const ALLOWED_WITH_RUSSIA_INSIDE = [
   'roblox',
   'digitalocean',
   'cloudfront',
+  'legiz_rknasnblock',
+  'legiz_no_russia_hosts',
+  'legiz_discord_voice',
 ];
 
 export const DOMAIN_LIST_OPTIONS = {
@@ -56,6 +60,10 @@ export const DOMAIN_LIST_OPTIONS = {
   ovh: 'OVH ASN',
   digitalocean: 'Digital Ocean ASN',
   cloudfront: 'CloudFront ASN',
+  legiz_ru_bundle: 'RU Bundle (legiz-ru)',
+  legiz_rknasnblock: 'RKN ASN Block (legiz-ru)',
+  legiz_no_russia_hosts: 'No Russia Hosts (legiz-ru)',
+  legiz_discord_voice: 'Discord Voice IPs (legiz-ru)',
 };
 
 export const UPDATE_INTERVAL_OPTIONS = {

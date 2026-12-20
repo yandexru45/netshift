@@ -8183,21 +8183,46 @@ configure_routing_for_section_lists() {
     fi
 }
 
+get_community_list_srs_url() {
+    case "$1" in
+    legiz_ru_bundle) echo "${LEGIZ_SRS_URL}/ru-bundle.srs" ;;
+    legiz_rknasnblock) echo "${LEGIZ_SRS_URL}/rknasnblock.srs" ;;
+    legiz_no_russia_hosts) echo "${LEGIZ_SRS_URL}/no-russia-hosts.srs" ;;
+    legiz_discord_voice) echo "${LEGIZ_SRS_URL}/discord-voice-ip-list.srs" ;;
+    *) echo "${SRS_MAIN_URL}/${1}.srs" ;;
+    esac
+}
+
+community_list_is_subnets_only() {
+    case "$1" in
+    legiz_rknasnblock | legiz_discord_voice) return 0 ;;
+    *) return 1 ;;
+    esac
+}
+
 configure_community_list_handler() {
     local tag="$1"
     local section="$2"
     local route_rule_tag="$3"
 
+    if community_list_is_subnets_only "$tag" && [ "${section_connection_type:-}" = "dns" ]; then
+        return 0
+    fi
+
     local ruleset_tag format url update_interval detour
     ruleset_tag="$(get_ruleset_tag "$section" "$tag" "community")"
     format="binary"
-    url="$SRS_MAIN_URL/$tag.srs"
+    url="$(get_community_list_srs_url "$tag")"
     detour="$(get_download_detour_tag)"
     config_get update_interval "settings" "update_interval" "1d"
 
     config=$(sing_box_cm_add_remote_ruleset "$config" "$ruleset_tag" "$format" "$url" "$detour" "$update_interval")
-    patch_section_route_rule_set "$route_rule_tag" "$ruleset_tag"
-    patch_section_dns_rule_set "$ruleset_tag"
+    if community_list_is_subnets_only "$tag"; then
+        patch_section_route_rule_set "$route_rule_tag" "$ruleset_tag" "subnets"
+    else
+        patch_section_route_rule_set "$route_rule_tag" "$ruleset_tag"
+        patch_section_dns_rule_set "$ruleset_tag"
+    fi
 }
 
 # True when the rule tagged $2 in $1 ("route" or "dns") already references the
@@ -8759,6 +8784,14 @@ import_community_service_subnet_list_handler() {
             nft add rule inet "$NFT_TABLE_NAME" mangle iifname "@$NFT_INTERFACE_SET_NAME" ip daddr \
                 "@$NFT_DISCORD_SET_NAME" udp dport '{ 19000-20000, 50000-65535 }' meta mark set "$NFT_FAKEIP_MARK" counter
         fi
+        ;;
+    "legiz_rknasnblock")
+        import_subnets_from_remote_json_file "$SUBNETS_LEGIZ_RKNASNBLOCK"
+        return $?
+        ;;
+    "legiz_discord_voice")
+        import_subnets_from_remote_json_file "$SUBNETS_LEGIZ_DISCORD_VOICE"
+        return $?
         ;;
     *) return 0 ;;
     esac
