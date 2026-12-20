@@ -209,29 +209,39 @@ _kill_switch_add_chunk() {
 
 # Load data file $2 into the guard set $1, one nft transaction per chunk. The
 # elements come from `nft list set`, so they may be ranges (a-b) that the
-# CIDR-only chunked helper of nft.sh would skip.
+# CIDR-only chunked helper of nft.sh would skip. Single-pass awk avoids O(N^2)
+# ash string concatenation on large sets (e.g. 57k CIDRs).
 kill_switch_load_elements() {
     local set="$1" data="$2"
-    local chunk="" count=0 element rc=0
+    local chunk rc
 
     [ -s "$data" ] || return 0
 
-    while IFS= read -r element; do
-        [ -n "$element" ] || continue
-        chunk="${chunk:+$chunk,}$element"
-        count=$((count + 1))
-        if [ "$count" -ge 5000 ]; then
+    awk '
+        {
+            gsub(/\r/, "")
+            sub(/^[ \t]+/, "")
+            sub(/[ \t]+$/, "")
+            if ($0 == "") next
+            if (count == 0) printf "%s", $0
+            else printf ",%s", $0
+            count++
+            if (count >= 5000) {
+                printf "\n"
+                count = 0
+            }
+        }
+        END {
+            if (count > 0) printf "\n"
+        }
+    ' "$data" | {
+        rc=0
+        while IFS= read -r chunk; do
+            [ -n "$chunk" ] || continue
             _kill_switch_add_chunk "$set" "$chunk" || rc=1
-            chunk=""
-            count=0
-        fi
-    done < "$data"
-
-    if [ -n "$chunk" ]; then
-        _kill_switch_add_chunk "$set" "$chunk" || rc=1
-    fi
-
-    return "$rc"
+        done
+        exit "$rc"
+    }
 }
 
 kill_switch_emit_dnat_elements() {

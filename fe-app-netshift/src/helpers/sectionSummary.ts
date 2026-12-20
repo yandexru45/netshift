@@ -181,6 +181,16 @@ export function buildSectionSummaryChips(
     });
   }
 
+  if (asString(section.custom_rulesets_enabled) === '1') {
+    const customRulesetsCount = asStringList(section.custom_rulesets).length;
+    if (customRulesetsCount > 0) {
+      chips.push({
+        label: fmt(_('Custom rule-sets: %s'), customRulesetsCount),
+        tone: 'neutral',
+      });
+    }
+  }
+
   const domainCount = countUserList(
     asString(section.user_domain_list_type),
     section.user_domains,

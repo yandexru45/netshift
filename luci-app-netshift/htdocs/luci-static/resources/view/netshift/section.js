@@ -1972,7 +1972,8 @@ function createSectionContent(section) {
     "community_lists",
     _("Community Lists"),
     _("Select a predefined list for routing") +
-      ' <a href="https://github.com/itdoginfo/allow-domains" target="_blank">github.com/itdoginfo/allow-domains</a>',
+      ' <a href="https://github.com/itdoginfo/allow-domains" target="_blank">github.com/itdoginfo/allow-domains</a>, ' +
+      '<a href="https://github.com/legiz-ru/sb-rule-sets" target="_blank" rel="noopener noreferrer">legiz-ru/sb-rule-sets</a>',
   );
   o.placeholder = "Service list";
   Object.entries(main.DOMAIN_LIST_OPTIONS).forEach(([key, label]) => {
@@ -1989,13 +1990,19 @@ function createSectionContent(section) {
       }
     })
     .catch(() => {});
+  const lastCommunityValues = {};
   o.load = function (section_id) {
+    const initial = uci.get("netshift", section_id, "community_lists");
+    lastCommunityValues[section_id] = Array.isArray(initial)
+      ? initial.filter(Boolean)
+      : initial
+        ? [initial]
+        : [];
     return communityCatalog.then(() =>
       form.DynamicList.prototype.load.call(this, section_id),
     );
   };
   o.rmempty = true;
-  let lastValues = [];
   let isProcessing = false;
 
   o.onchange = function (ev, section_id, value) {
@@ -2003,72 +2010,115 @@ function createSectionContent(section) {
     isProcessing = true;
 
     try {
-      const values = Array.isArray(value) ? value : [value];
-      let newValues = [...values];
-      let notifications = [];
+      const previous =
+        lastCommunityValues[section_id] ??
+        uci.get("netshift", section_id, "community_lists") ??
+        [];
+      const result = main.reconcileCommunityLists(value, previous);
+      const notifications = [];
 
-      const selectedRegionalOptions = main.REGIONAL_OPTIONS.filter((opt) =>
-        newValues.includes(opt),
-      );
-
-      if (selectedRegionalOptions.length > 1) {
-        const lastSelected =
-          selectedRegionalOptions[selectedRegionalOptions.length - 1];
-        const removedRegions = selectedRegionalOptions.slice(0, -1);
-        newValues = newValues.filter(
-          (v) => v === lastSelected || !main.REGIONAL_OPTIONS.includes(v),
-        );
+      if (result.removedRegions.length > 0 && result.keptRegion) {
         notifications.push(
           E("p", {}, [
             E("strong", {}, _("Regional options cannot be used together")),
             E("br"),
             _(
               "Warning: %s cannot be used together with %s. Previous selections have been removed.",
-            ).format(removedRegions.join(", "), lastSelected),
+            ).format(result.removedRegions.join(", "), result.keptRegion),
           ]),
         );
       }
 
-      if (newValues.includes("russia_inside")) {
-        const removedServices = newValues.filter(
-          (v) => !main.ALLOWED_WITH_RUSSIA_INSIDE.includes(v),
+      if (result.restrictedBundle === "russia_inside") {
+        notifications.push(
+          E("p", { class: "alert-message warning" }, [
+            E("strong", {}, _("Russia inside restrictions")),
+            E("br"),
+            _(
+              "Warning: Russia inside can only be used with %s. %s already in Russia inside and have been removed from selection.",
+            ).format(
+              main.ALLOWED_WITH_RUSSIA_INSIDE.map(
+                (key) => main.DOMAIN_LIST_OPTIONS[key],
+              )
+                .filter((label) => label !== "Russia inside")
+                .join(", "),
+              result.removedServices.join(", "),
+            ),
+          ]),
         );
-        if (removedServices.length > 0) {
-          newValues = newValues.filter((v) =>
-            main.ALLOWED_WITH_RUSSIA_INSIDE.includes(v),
-          );
-          notifications.push(
-            E("p", { class: "alert-message warning" }, [
-              E("strong", {}, _("Russia inside restrictions")),
-              E("br"),
-              _(
-                "Warning: Russia inside can only be used with %s. %s already in Russia inside and have been removed from selection.",
-              ).format(
-                main.ALLOWED_WITH_RUSSIA_INSIDE.map(
-                  (key) => main.DOMAIN_LIST_OPTIONS[key],
-                )
-                  .filter((label) => label !== "Russia inside")
-                  .join(", "),
-                removedServices.join(", "),
-              ),
-            ]),
-          );
-        }
+      } else if (result.restrictedBundle === "legiz_ru_bundle") {
+        notifications.push(
+          E("p", { class: "alert-message warning" }, [
+            E("strong", {}, _("Legiz RU Bundle restrictions")),
+            E("br"),
+            _(
+              "Warning: Legiz RU Bundle can only be used with %s. %s already in Legiz RU Bundle and have been removed from selection.",
+            ).format(
+              main.ALLOWED_WITH_LEGIZ_RU_BUNDLE.map(
+                (key) => main.DOMAIN_LIST_OPTIONS[key],
+              )
+                .filter((label) => label !== "Legiz RU Bundle")
+                .join(", "),
+              result.removedServices.join(", "),
+            ),
+          ]),
+        );
       }
 
-      if (JSON.stringify(newValues.sort()) !== JSON.stringify(values.sort())) {
-        this.getUIElement(section_id).setValue(newValues);
+      if (result.changed) {
+        this.getUIElement(section_id).setValue(result.values);
       }
 
       notifications.forEach((notification) =>
         ui.addNotification(null, notification),
       );
-      lastValues = newValues;
+      lastCommunityValues[section_id] = result.values;
     } catch (e) {
       console.error("Error in onchange handler:", e);
     } finally {
       isProcessing = false;
     }
+  };
+
+  // --- Custom rule-set URLs (toggle + DynamicList, downloaded on start & cron) ---
+  o = section.taboption(
+    "routing",
+    form.Flag,
+    "custom_rulesets_enabled",
+    _("Custom Rule-Sets"),
+    _(
+      "Enable downloading additional rule-set URLs (.srs, .json, or plain .lst domain/IP lists) on VPN start and scheduled updates. Mixed domain and IP rule-sets are split automatically.",
+    ),
+  );
+  o.default = "0";
+  o.rmempty = false;
+
+  o = section.taboption(
+    "routing",
+    form.DynamicList,
+    "custom_rulesets",
+    _("Custom Rule-Set URLs"),
+    _(
+      "Add one or more rule-set URLs (.srs binary, .json source, or plain .lst). Downloaded on start and scheduled updates; separate from custom domain/subnet lists.",
+    ),
+  );
+  o.placeholder =
+    "https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/ru-bundle.srs";
+  o.depends("custom_rulesets_enabled", "1");
+  o.retain = true;
+  o.rmempty = true;
+  o.validate = function (section_id, value) {
+    if (!value || value.length === 0) {
+      return true;
+    }
+
+    const validation = main.validateUrl(value);
+
+    if (validation.valid) {
+      return true;
+    }
+
+    return validation.message;
   };
 
   // --- Custom domains group (mode selector + the matching input below) ---

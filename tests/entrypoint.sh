@@ -16971,6 +16971,7 @@ config_list_foreach() { # $1=section $2=option $3=callback ... : the option valu
     for _i in $_v; do "$_cb" "$_i" "$@"; done
 }
 for fn in section_is_dns_rule section_has_enabled_lists configure_dns_section_handler configure_routing_for_section_lists \
+    get_community_list_srs_url community_list_is_subnets_only \
     configure_community_list_handler subscription_outbound_is_unavailable \
     prune_dns_section_rules_without_domains download_proxy_section_is_unavailable section_is_disabled \
     patch_section_dns_rule_set section_ipv6_real_dns configure_dns_section_rules _tag_last_dns_rule _add_dns_group_rules; do
@@ -27776,6 +27777,9 @@ main() {
         supportreport) test_support_report ;;
         fakeiplists) test_fakeip_rule_lists ;;
         clashwebui)  test_clash_webui ;;
+        nftbulk)     test_nft_bulk_subnets ;;
+        legizrulesets) test_legiz_rule_sets ;;
+        customrulesets) test_custom_rulesets ;;
         *)
             # a test by its function name, with or without the test_ prefix ("hy2_hop")
             case "$target" in
@@ -28581,6 +28585,9 @@ main() {
         supportreport) test_support_report ;;
         fakeiplists) test_fakeip_rule_lists ;;
         clashwebui)  test_clash_webui ;;
+        nftbulk)     test_nft_bulk_subnets ;;
+        legizrulesets) test_legiz_rule_sets ;;
+        customrulesets) test_custom_rulesets ;;
         *)
             # a test by its function name, with or without the test_ prefix ("hy2_hop")
             case "$target" in
@@ -30364,6 +30371,797 @@ EOF
     fi
 
     rm -rf "$work"
+}
+
+test_nft_bulk_subnets() {
+    header "Fast E2BIG-safe nftables bulk subnet import (IPv4 + IPv6 + Kill Switch)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    if ! command -v nft > /dev/null 2>&1; then
+        skip "nft not available"
+        return
+    fi
+
+    local work="/tmp/netshift-nftbulk-$$"
+    local tbl="netshift_bulk_$$"
+    local gtbl="netshift_gbulk_$$"
+    rm -rf "$work"
+    mkdir -p "$work"
+
+    if ! nft add table inet "$tbl" 2> /dev/null; then
+        rm -rf "$work"
+        fail "nft table creation failed for bulk test"
+        return
+    fi
+    nft delete table inet "$tbl" 2> /dev/null || true
+
+    local out
+    out="$(
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        . "$lib/nft.sh"
+        . "$lib/kill_switch.sh"
+        log() { :; }
+
+        trap 'nft delete table inet "$tbl" 2>/dev/null || :; nft delete table inet "$gtbl" 2>/dev/null || :' EXIT
+
+        nft add table inet "$tbl"
+        nft add set inet "$tbl" s4 '{ type ipv4_addr; flags interval; auto-merge; }'
+        nft add set inet "$tbl" s6 '{ type ipv6_addr; flags interval; auto-merge; }'
+
+        # 6,000 non-adjacent IPv4 /32s + 6,000 non-adjacent IPv6 /128s + valid specials + bad/comment lines
+        awk 'BEGIN {
+            for (i = 0; i < 6000; i++) {
+                d = (i % 120) * 2 + 1
+                c = int(i / 120) % 250
+                b = int(i / 30000) + 1
+                printf "10.%d.%d.%d/32\r\n", b, c, d
+            }
+            print "# comment line"
+            print ""
+            print "   "
+            print "256.1.1.1"
+            print "01.2.3.4"
+            print "1.2.3.4/33"
+            print "1.2.3.4/8/9"
+            print "1.2.3"
+            print "# updated: 12:00"
+            print "not:an:ipv6"
+            print "1::2::3"
+            print "fe80::1%eth0"
+            print "2001:db8::/129"
+            print ":2001::1"
+            print "2001::1:"
+            print "2001:db8:1:2:3:4:5:6:7"
+            print "::1/128"
+            print "::ffff:192.0.2.1/128"
+            for (i = 0; i < 6000; i++) {
+                hi = int(i / 256) + 1
+                lo = (i % 256) * 2 + 1
+                printf "2001:db8:%x::%x/128\n", hi, lo
+            }
+        }' > "$work/mixed.lst"
+
+        : > "$work/empty.lst"
+        nft_add_set_elements_from_file_chunked "$work/empty.lst" "$tbl" s4
+        echo "empty-v4-rc=$?"
+        nft_add_set_elements_from_file_chunked_v6 "$work/missing.lst" "$tbl" s6
+        echo "missing-v6-rc=$?"
+
+        t0="$(date +%s)"
+        nft_add_set_elements_from_file_chunked "$work/mixed.lst" "$tbl" s4 5000
+        rc4=$?
+        nft_add_set_elements_from_file_chunked_v6 "$work/mixed.lst" "$tbl" s6 5000
+        rc6=$?
+        t1="$(date +%s)"
+        elapsed=$((t1 - t0))
+
+        cnt4="$(nft list set inet "$tbl" s4 | awk '/elements = \{/,/\}/' | tr ',' '\n' | grep -cE '10\.[0-9]+\.[0-9]+\.[0-9]+')"
+        cnt6="$(nft list set inet "$tbl" s6 | awk '/elements = \{/,/\}/' | tr ',' '\n' | grep -cE '([0-9a-f]+:|:)')"
+        has_v6_special=0
+        if nft list set inet "$tbl" s6 | grep -q '::1' && nft list set inet "$tbl" s6 | grep -q '::ffff:'; then
+            has_v6_special=1
+        fi
+
+        echo "v4-rc=$rc4"
+        echo "v6-rc=$rc6"
+        echo "v4-count=$cnt4"
+        echo "v6-count=$cnt6"
+        echo "v6-special=$has_v6_special"
+        echo "elapsed-ok=$([ "$elapsed" -le 15 ] && echo 1 || echo "slow:$elapsed")"
+
+        # Kill Switch mirror + kill_switch_load_elements on large sets
+        NFT_GUARD_TABLE_NAME="$gtbl"
+        NFT_GUARD_SUBNET_SET_NAME="gs4"
+        NFT_GUARD_SUBNET_SET_NAME_V6="gs6"
+        KILL_SWITCH_CACHE_DIR="$work/kscache"
+        kill_switch_enabled() { return 0; }
+        netshift_ipv6_enabled() { return 0; }
+        nft add table inet "$gtbl"
+        nft add set inet "$gtbl" gs4 '{ type ipv4_addr; flags interval; auto-merge; }'
+        nft add set inet "$gtbl" gs6 '{ type ipv6_addr; flags interval; auto-merge; }'
+
+        kill_switch_mirror_file "$work/mixed.lst" "$NFT_COMMON_SET_NAME"
+        ks_mirror_rc=$?
+        ks_cnt4="$(nft list set inet "$gtbl" gs4 | awk '/elements = \{/,/\}/' | tr ',' '\n' | grep -cE '10\.[0-9]+\.[0-9]+\.[0-9]+')"
+        ks_cnt6="$(nft list set inet "$gtbl" gs6 | awk '/elements = \{/,/\}/' | tr ',' '\n' | grep -cE '([0-9a-f]+:|:)')"
+
+        nft flush set inet "$gtbl" gs4
+        awk 'BEGIN { for (i = 0; i < 5500; i++) printf "10.%d.%d.%d\n", int(i/30000)+2, int(i/120)%250, (i%120)*2+1 }' > "$work/ks_elems.lst"
+        kill_switch_load_elements gs4 "$work/ks_elems.lst"
+        ks_load_rc=$?
+        ks_load_cnt="$(nft list set inet "$gtbl" gs4 | awk '/elements = \{/,/\}/' | tr ',' '\n' | grep -cE '10\.[0-9]+\.[0-9]+\.[0-9]+')"
+
+        echo "ks-mirror-rc=$ks_mirror_rc"
+        echo "ks-cnt4=$ks_cnt4"
+        echo "ks-cnt6=$ks_cnt6"
+        echo "ks-load-rc=$ks_load_rc"
+        echo "ks-load-cnt=$ks_load_cnt"
+    )"
+
+    rm -rf "$work"
+
+    _nb() { expect_line "$out" "$1" "$2"; }
+    _nb "empty IPv4 file is a clean no-op" "empty-v4-rc=0"
+    _nb "missing IPv6 file is a clean no-op" "missing-v6-rc=0"
+    _nb "6000 IPv4 CIDRs load via nft -f - without E2BIG" "v4-rc=0"
+    _nb "6002 IPv6 CIDRs load via nft -f - without E2BIG" "v6-rc=0"
+    _nb "exact 6000 valid IPv4 elements loaded (invalid skipped)" "v4-count=6000"
+    _nb "exact 6002 valid IPv6 elements loaded (invalid skipped)" "v6-count=6002"
+    _nb "IPv6 ::1 and IPv4-mapped ::ffff:192.0.2.1 accepted" "v6-special=1"
+    _nb "12,000+ entries finish within 15s (zero per-line forks)" "elapsed-ok=1"
+    _nb "kill_switch_mirror_file succeeds on 12k mixed file" "ks-mirror-rc=0"
+    _nb "kill_switch_mirror_file mirrors all 6000 IPv4 elements" "ks-cnt4=6000"
+    _nb "kill_switch_mirror_file mirrors all 6002 IPv6 elements" "ks-cnt6=6002"
+    _nb "kill_switch_load_elements succeeds on 5500 elements" "ks-load-rc=0"
+    _nb "kill_switch_load_elements loads all 5500 elements" "ks-load-cnt=5500"
+}
+
+test_legiz_rule_sets() {
+    header "legiz-ru/sb-rule-sets curated presets (route/dns split, nft import, sing-box 1.14)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift"
+    if ! command -v jq > /dev/null 2>&1; then
+        skip "jq not available"
+        return
+    fi
+
+    mkdir -p /usr/lib/netshift
+    ln -sf "$lib/helpers.jq" /usr/lib/netshift/helpers.jq
+    ln -sf "$lib/helpers.sh" /usr/lib/netshift/helpers.sh
+    ln -sf "$lib/sing_box_config_manager.sh" /usr/lib/netshift/sing_box_config_manager.sh
+
+    local work="/tmp/netshift-legiz-$$"
+    rm -rf "$work"
+    mkdir -p "$work/rulesets"
+
+    local out
+    out="$(
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        . "$lib/rulesets.sh"
+        . "$lib/sing_box_config_manager.sh"
+        . "$lib/sing_box_config_facade.sh"
+        log() { :; }
+
+        for fn in validate_service get_community_list_srs_url community_list_is_subnets_only \
+            sing_box_configure_dns configure_routing_for_section_lists configure_community_list_handler \
+            configure_dns_section_handler configure_dns_section_rules _tag_last_dns_rule _add_dns_group_rules \
+            prune_dns_section_rules_without_domains prune_fakeip_dns_rule_without_lists \
+            patch_section_dns_rule_set patch_section_route_rule_set rule_references_ruleset \
+            get_ruleset_tag section_own_dns_tags section_ipv6_real_dns section_is_dns_rule \
+            section_has_enabled_lists section_is_disabled configure_fakeip_subnets \
+            import_community_subnet_lists import_community_service_subnet_list_handler \
+            import_subnets_from_remote_json_file nft_select_subnet_target; do
+            eval "$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+        done
+
+        TMP_RULESET_FOLDER="$work/rulesets"
+        dns_routes_init() { :; }
+        dns_server_detour_tag() { :; }
+        sing_box_configure_dns_pool() { :; }
+        config_foreach() { :; }
+        get_download_detour_tag() { echo ""; }
+        get_service_proxy_address() { echo ""; }
+        subscription_outbound_is_unavailable() { return 1; }
+        get_outbound_tag_by_section() { printf '%s-out' "$1"; }
+        tproxy_route_inbounds() { printf 'tproxy-in'; }
+        netshift_ipv6_enabled() { return 1; }
+        is_sing_box_at_least() { return 0; }
+        get_global_proxy_section() { echo ""; }
+        gen_id() {
+            local _n
+            _n="$(cat "$work/id" 2> /dev/null || echo 0)"
+            _n=$((_n + 1))
+            printf '%d\n' "$_n" > "$work/id"
+            printf 'r-%d' "$_n"
+        }
+        config_get() {
+            local _v=""
+            eval "_v=\"\${LG_${2}_${3}:-}\""
+            [ -n "$_v" ] || _v="${4-}"
+            eval "$1=\"\$_v\""
+        }
+        config_get_bool() {
+            config_get "$@"
+            case "$(eval echo "\$$1")" in 1) eval "$1=1" ;; *) eval "$1=0" ;; esac
+        }
+        config_list_foreach() {
+            local _sec="$1" _opt="$2" _cb="$3" _v _i
+            shift 3
+            eval "_v=\"\${LG_${_sec}_${_opt}:-}\""
+            for _i in $_v; do "$_cb" "$_i" "$@"; done
+        }
+
+        # 1. Constants + validate_service + URL mapping + subnet-only classifier
+        all_valid=1
+        for svc in legiz_ru_bundle legiz_rknasnblock legiz_no_russia_hosts legiz_discord_voice; do
+            validate_service "$svc" || all_valid=0
+        done
+        echo "validate-services=$all_valid"
+        echo "url-ru-bundle=$(get_community_list_srs_url legiz_ru_bundle)"
+        echo "url-rknasn=$(get_community_list_srs_url legiz_rknasnblock)"
+        echo "url-noru=$(get_community_list_srs_url legiz_no_russia_hosts)"
+        echo "url-dvoice=$(get_community_list_srs_url legiz_discord_voice)"
+        echo "url-default=$(get_community_list_srs_url youtube)"
+
+        sub_flags=""
+        for svc in legiz_ru_bundle legiz_no_russia_hosts legiz_rknasnblock legiz_discord_voice youtube; do
+            community_list_is_subnets_only "$svc" && sub_flags="${sub_flags}1" || sub_flags="${sub_flags}0"
+        done
+        echo "subnets-only-flags=$sub_flags"
+
+        # 2. Config generation: proxy section (with resolve_real_ip_for_routing=1 & dns_https_query=direct_only)
+        #    + DNS-only section with subnet-only lists (must be pruned) + DNS section with mixed lists
+        LG_settings_dns_type=udp
+        LG_settings_dns_server=1.1.1.1
+        LG_settings_bootstrap_dns_server=77.88.8.8
+        LG_settings_dns_https_query=direct_only
+        LG_settings_fakeip_by_subnet=1
+        LG_settings_update_interval=1d
+
+        LG_px_connection_type=proxy
+        LG_px_resolve_real_ip_for_routing=1
+        LG_px_community_lists="legiz_ru_bundle legiz_no_russia_hosts legiz_rknasnblock legiz_discord_voice"
+
+        LG_dn_sub_connection_type=dns
+        LG_dn_sub_dns_type=udp
+        LG_dn_sub_dns_server=9.9.9.9
+        LG_dn_sub_community_lists="legiz_rknasnblock legiz_discord_voice"
+
+        LG_dn_mix_connection_type=dns
+        LG_dn_mix_dns_type=udp
+        LG_dn_mix_dns_server=8.8.4.4
+        LG_dn_mix_community_lists="legiz_ru_bundle legiz_rknasnblock"
+
+        config='{"log":{},"dns":{},"inbounds":[],"outbounds":[{"type":"direct","tag":"direct-out"},{"type":"direct","tag":"px-out"}],"route":{"rules":[{"action":"reject","inbound":"tproxy-in","__service_tag":"reject-rule-tag"},{"action":"route","inbound":"tproxy-in","outbound":"direct-out","__service_tag":"exclusion-rule-tag"}],"rule_set":[],"final":"direct-out"}}'
+        fakeip_subnet_lists='[]'
+        sing_box_configure_dns
+        configure_dns_section_handler dn_sub
+        configure_dns_section_handler dn_mix
+        configure_routing_for_section_lists px
+        configure_routing_for_section_lists dn_sub
+        configure_routing_for_section_lists dn_mix
+        prune_dns_section_rules_without_domains dn_sub
+        prune_dns_section_rules_without_domains dn_mix
+        prune_fakeip_dns_rule_without_lists
+
+        echo "px-route-sets=$(printf '%s' "$config" | jq -c '[.route.rules[] | select(.outbound == "px-out") | (.rule_set // [] | if type=="array" then . else [.] end)[]] | sort')"
+        echo "px-dns-sets=$(printf '%s' "$config" | jq -c --arg f "$SB_FAKEIP_DNS_RULE_TAG" '[.dns.rules[] | select(.__service_tag == $f) | (.rule_set // [] | if type=="array" then . else [.] end)[]] | sort')"
+        echo "px-https-sets=$(printf '%s' "$config" | jq -c '[.dns.rules[] | select(.action == "reject" and .query_type == "HTTPS") | (.rule_set // [] | if type=="array" then . else [.] end)[]] | sort')"
+        echo "px-resolve-sets=$(printf '%s' "$config" | jq -c '[.route.rules[] | select(.action == "resolve") | (.rule_set // [] | if type=="array" then . else [.] end)[]] | sort')"
+        echo "fakeip-subnet-lists=$(printf '%s' "$fakeip_subnet_lists" | jq -c 'sort')"
+        echo "dns-sub-pruned=$(printf '%s' "$config" | jq -c '[.dns.rules[] | select(.server == "dns-section-dn_sub")] | length')"
+        echo "dns-mix-sets=$(printf '%s' "$config" | jq -c '[.dns.rules[] | select(.server == "dns-section-dn_mix") | (.rule_set // [] | if type=="array" then . else [.] end)[]] | sort')"
+        echo "subnet-in-any-dns=$(printf '%s' "$config" | jq -c '[.dns.rules[] | (.rule_set // [] | if type=="array" then . else [.] end)[] | select(contains("rknasnblock") or contains("discord_voice"))] | length')"
+
+        # 3. Subnet nft import handler for legiz_rknasnblock & legiz_discord_voice (proxy, bypass exclusion, dns)
+        : > "$work/dl.log"
+        : > "$work/nft.log"
+        download_with_backup() {
+            local _fn="$1" _url="$2" _dst="$3"
+            printf '%s\n' "$_url" >> "$work/dl.log"
+            case "$_url" in
+            *rknasnblock.json)
+                printf '{"version":3,"rules":[{"ip_cidr":["198.51.100.0/24","2001:db8:1::/48"]}]}\n' > "$_dst"
+                ;;
+            *discord-voice-ip-list.json)
+                printf '{"version":3,"rules":[{"ip_cidr":["203.0.113.0/24"]}]}\n' > "$_dst"
+                ;;
+            *) return 1 ;;
+            esac
+        }
+        populate_netshift_subnets_from_file() {
+            local _f="$1"
+            while IFS= read -r _line; do
+                [ -n "$_line" ] || continue
+                printf '%s|%s\n' "$NFT_SUBNET_SET" "$_line" >> "$work/nft.log"
+            done < "$_f"
+        }
+
+        LG_ex_connection_type=exclusion
+        LG_ex_bypass_singbox=1
+        LG_ex_community_lists="legiz_discord_voice"
+
+        import_community_subnet_lists px
+        import_community_subnet_lists ex
+        import_community_subnet_lists dn_sub
+        echo "dl-urls=$(awk '{printf "%s%s", (NR>1?",":""), $0}' "$work/dl.log")"
+        echo "nft-imports=$(sort "$work/nft.log" | awk '{printf "%s%s", (NR>1?",":""), $0}')"
+
+        # 4. Real sing-box 1.14 startup check (must pass check AND stay alive on run with dns_https_query=direct_only)
+        if [ -x /usr/local/bin/sing-box-1.14 ]; then
+            sb14=/usr/local/bin/sing-box-1.14
+            printf '{"version":3,"rules":[{"domain_suffix":["example.org"]}]}\n' > "$work/dom.json"
+            printf '{"version":3,"rules":[{"ip_cidr":["198.51.100.0/24"]}]}\n' > "$work/sub.json"
+            "$sb14" rule-set compile "$work/dom.json" -o "$work/dom.srs" > /dev/null 2>&1
+            "$sb14" rule-set compile "$work/sub.json" -o "$work/sub.srs" > /dev/null 2>&1
+            jq -nc --arg dom "$work/dom.srs" --arg sub "$work/sub.srs" '
+                {
+                    log:{level:"error"},
+                    dns:{
+                        servers:[
+                            {type:"local",tag:"dns-server"},
+                            {type:"fakeip",tag:"fakeip-server",inet4_range:"198.18.0.0/15"}
+                        ],
+                        rules:[
+                            {action:"reject",query_type:"HTTPS",rule_set:["px-legiz_ru_bundle-community"]},
+                            {action:"route",server:"fakeip-server",query_type:["A"],rule_set:["px-legiz_ru_bundle-community"]}
+                        ],
+                        final:"dns-server"
+                    },
+                    inbounds:[{type:"mixed",tag:"tproxy-in",listen:"127.0.0.1",listen_port:16883}],
+                    outbounds:[{type:"direct",tag:"direct-out"},{type:"direct",tag:"px-out"}],
+                    route:{
+                        final:"direct-out",
+                        default_domain_resolver:"dns-server",
+                        rule_set:[
+                            {type:"local",tag:"px-legiz_ru_bundle-community",format:"binary",path:$dom},
+                            {type:"local",tag:"px-legiz_rknasnblock-community",format:"binary",path:$sub}
+                        ],
+                        rules:[
+                            {inbound:"tproxy-in",rule_set:["px-legiz_ru_bundle-community","px-legiz_rknasnblock-community"],action:"route",outbound:"px-out"}
+                        ]
+                    }
+                }' > "$work/sb14.json"
+            config="$(cat "$work/sb14.json")"
+            FAKEIP_SUBNET_DNS_OFFSET=0
+            fakeip_subnet_lists='["px-legiz_rknasnblock-community"]'
+            configure_fakeip_subnets
+            printf '%s' "$config" > "$work/sb14.json"
+            if "$sb14" -c "$work/sb14.json" check > /dev/null 2>&1; then
+                echo "sb14-check=ok"
+            else
+                echo "sb14-check=FAIL"
+            fi
+            "$sb14" -c "$work/sb14.json" run > "$work/sb14.log" 2>&1 &
+            sb_pid=$!
+            sleep 1
+            if kill -0 "$sb_pid" 2> /dev/null; then
+                echo "sb14-run=ok"
+                kill "$sb_pid" 2> /dev/null || true
+                wait "$sb_pid" 2> /dev/null || true
+            else
+                echo "sb14-run=FAIL:$(tr '\n' ' ' < "$work/sb14.log")"
+            fi
+        fi
+    )"
+
+    rm -rf "$work"
+
+    _lg() { expect_line "$out" "$1" "$2"; }
+    _lg "COMMUNITY_SERVICES & validate_service accept all 4 legiz_* presets" "validate-services=1"
+    _lg "legiz_ru_bundle maps to ru-bundle.srs" "url-ru-bundle=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/ru-bundle.srs"
+    _lg "legiz_rknasnblock maps to rknasnblock.srs" "url-rknasn=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/rknasnblock.srs"
+    _lg "legiz_no_russia_hosts maps to no-russia-hosts.srs" "url-noru=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/no-russia-hosts.srs"
+    _lg "legiz_discord_voice maps to discord-voice-ip-list.srs" "url-dvoice=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/discord-voice-ip-list.srs"
+    _lg "existing community services keep default SRS_MAIN_URL" "url-default=https://github.com/itdoginfo/allow-domains/releases/latest/download/youtube.srs"
+    _lg "community_list_is_subnets_only marks ONLY rknasnblock & discord_voice" "subnets-only-flags=00110"
+    _lg "proxy section attaches all 4 legiz presets to route.rules" 'px-route-sets=["px-legiz_discord_voice-community-ruleset","px-legiz_no_russia_hosts-community-ruleset","px-legiz_rknasnblock-community-ruleset","px-legiz_ru_bundle-community-ruleset"]'
+    _lg "proxy FakeIP DNS rule attaches ONLY domain legiz presets" 'px-dns-sets=["px-legiz_no_russia_hosts-community-ruleset","px-legiz_ru_bundle-community-ruleset"]'
+    _lg "dns_https_query=direct_only attaches ONLY domain legiz presets" 'px-https-sets=["px-legiz_no_russia_hosts-community-ruleset","px-legiz_ru_bundle-community-ruleset"]'
+    _lg "resolve_real_ip_for_routing excludes subnet-only legiz presets" 'px-resolve-sets=["px-legiz_no_russia_hosts-community-ruleset","px-legiz_ru_bundle-community-ruleset"]'
+    _lg "subnet-only legiz presets enroll in fakeip_subnet_lists" 'fakeip-subnet-lists=["px-legiz_discord_voice-community-ruleset","px-legiz_rknasnblock-community-ruleset"]'
+    _lg "DNS section with only subnet legiz lists is pruned cleanly" "dns-sub-pruned=0"
+    _lg "DNS section with mixed legiz lists keeps ONLY domain preset" 'dns-mix-sets=["dn_mix-legiz_ru_bundle-community-ruleset"]'
+    _lg "subnet-only legiz presets NEVER enter dns.rules" "subnet-in-any-dns=0"
+    _lg "subnet importer downloads JSON sources for proxy & exclusion (skips DNS section)" "dl-urls=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/rknasnblock.json,https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/discord-voice-ip-list.json,https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/discord-voice-ip-list.json"
+    _lg "subnet importer routes proxy CIDRs to @netshift_subnets and bypass CIDRs to @netshift_bypass" "nft-imports=netshift_bypass|203.0.113.0/24,netshift_subnets|198.51.100.0/24,netshift_subnets|2001:db8:1::/48,netshift_subnets|203.0.113.0/24"
+    if [ -x /usr/local/bin/sing-box-1.14 ]; then
+        _lg "sing-box 1.14 check accepts split legiz config with dns_https_query=direct_only" "sb14-check=ok"
+        _lg "sing-box 1.14 runs cleanly with split legiz presets + fakeip_by_subnet" "sb14-run=ok"
+    fi
+}
+
+test_custom_rulesets() {
+    header "Custom rule-set URLs (toggle, formats, domain/subnet split, fallback, cron, masking, sing-box 1.14)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift"
+    if ! command -v jq > /dev/null 2>&1 || ! command -v sing-box > /dev/null 2>&1; then
+        skip "jq or sing-box not available"
+        return
+    fi
+
+    mkdir -p /usr/lib/netshift
+    ln -sf "$lib/helpers.jq" /usr/lib/netshift/helpers.jq
+    ln -sf "$lib/helpers.sh" /usr/lib/netshift/helpers.sh
+    ln -sf "$lib/sing_box_config_manager.sh" /usr/lib/netshift/sing_box_config_manager.sh
+
+    local work="/tmp/netshift-customrs-$$"
+    rm -rf "$work"
+    mkdir -p "$work/rulesets" "$work/fixtures"
+
+    local out
+    out="$(
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        . "$lib/rulesets.sh"
+        . "$lib/sing_box_config_manager.sh"
+        . "$lib/sing_box_config_facade.sh"
+        . "$lib/support.sh"
+        log() { :; }
+
+        for fn in sing_box_configure_dns configure_routing_for_section_lists prepare_source_ruleset \
+            patch_section_dns_rule_set patch_section_route_rule_set prune_fakeip_dns_rule_without_lists \
+            rule_references_ruleset get_ruleset_tag section_own_dns_tags section_ipv6_real_dns \
+            section_has_enabled_lists section_is_disabled add_cron_job configure_fakeip_subnets \
+            _import_custom_ruleset_url_handler import_custom_rulesets nft_select_subnet_target; do
+            eval "$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+        done
+
+        TMP_RULESET_FOLDER="$work/rulesets"
+        dns_routes_init() { :; }
+        dns_server_detour_tag() { :; }
+        sing_box_configure_dns_pool() { :; }
+        config_foreach() { :; }
+        config_list_foreach() { :; }
+        get_service_proxy_address() { echo ""; }
+        subscription_outbound_is_unavailable() { return 1; }
+        get_outbound_tag_by_section() { printf '%s-out' "$1"; }
+        tproxy_route_inbounds() { printf 'tproxy-in'; }
+        netshift_ipv6_enabled() { return 1; }
+        is_sing_box_at_least() { return 0; }
+        get_global_proxy_section() { echo ""; }
+        gen_id() {
+            local _n
+            _n="$(cat "$work/id" 2> /dev/null || echo 0)"
+            _n=$((_n + 1))
+            printf '%d\n' "$_n" > "$work/id"
+            printf 'r-%d' "$_n"
+        }
+        config_get() {
+            local _v=""
+            eval "_v=\"\${CR_${2}_${3}:-}\""
+            [ -n "$_v" ] || _v="${4-}"
+            eval "$1=\"\$_v\""
+        }
+        config_get_bool() {
+            config_get "$@"
+            case "$(eval echo "\$$1")" in 1) eval "$1=1" ;; *) eval "$1=0" ;; esac
+        }
+        netshift_config_list_foreach() {
+            local _sec="$1" _opt="$2" _cb="$3" _v _i
+            shift 3
+            eval "_v=\"\${CR_${_sec}_${_opt}:-}\""
+            for _i in $_v; do "$_cb" "$_i" "$@"; done
+        }
+
+        # Fake crontab for add_cron_job tests
+        CRON_FILE="$work/crontab"
+        : > "$CRON_FILE"
+        crontab() {
+            if [ "${1:-}" = "-l" ]; then
+                cat "$CRON_FILE"
+            else
+                cat > "$CRON_FILE"
+            fi
+        }
+
+        CR_settings_dns_type=udp
+        CR_settings_dns_server=1.1.1.1
+        CR_settings_bootstrap_dns_server=77.88.8.8
+        CR_settings_dns_https_query=direct_only
+        CR_settings_fakeip_by_subnet=1
+        CR_settings_update_interval=1d
+
+        # 1. Toggle OFF (custom_rulesets_enabled=0 with URLs): completely ignored
+        CR_off_connection_type=proxy
+        CR_off_custom_rulesets_enabled=0
+        CR_off_custom_rulesets="https://cdn.example.net/doms.srs"
+        section_has_enabled_lists off && echo "off-has-lists=1" || echo "off-has-lists=0"
+        add_cron_job off
+        echo "off-cron-lines=$(grep -c 'netshift list_update' "$CRON_FILE" || true)"
+
+        config='{"log":{},"dns":{},"inbounds":[],"outbounds":[{"type":"direct","tag":"direct-out"},{"type":"direct","tag":"off-out"},{"type":"direct","tag":"px-out"}],"route":{"rules":[{"action":"reject","inbound":"tproxy-in","__service_tag":"reject-rule-tag"},{"action":"route","inbound":"tproxy-in","outbound":"direct-out","__service_tag":"exclusion-rule-tag"}],"rule_set":[],"final":"direct-out"}}'
+        fakeip_subnet_lists='[]'
+        sing_box_configure_dns
+        configure_routing_for_section_lists off
+        echo "off-rulesets=$(printf '%s' "$config" | jq -c '[.route.rule_set[].tag]')"
+
+        # 2. Toggle ON: proxy section gets custom domains + subnets; DNS section gets domains only
+        CR_px_connection_type=proxy
+        CR_px_custom_rulesets_enabled=1
+        CR_px_custom_rulesets="https://cdn.example.net/doms.srs?v=1#top https://cdn.example.net/ips.json https://cdn.example.net/tachyon https://cdn.example.net/mixed.lst https://cdn.example.net/android.json ftp://bad.example/ignore.srs"
+
+        CR_dn_connection_type=dns
+        CR_dn_dns_type=udp
+        CR_dn_dns_server=9.9.9.9
+        CR_dn_custom_rulesets_enabled=1
+        CR_dn_custom_rulesets="https://cdn.example.net/tachyon"
+
+        section_has_enabled_lists px && echo "on-has-lists=1" || echo "on-has-lists=0"
+        add_cron_job px
+        echo "on-cron-lines=$(grep -c 'netshift list_update' "$CRON_FILE" || true)"
+
+        config='{"log":{},"dns":{},"inbounds":[],"outbounds":[{"type":"direct","tag":"direct-out"},{"type":"direct","tag":"px-out"}],"route":{"rules":[{"action":"reject","inbound":"tproxy-in","__service_tag":"reject-rule-tag"},{"action":"route","inbound":"tproxy-in","outbound":"direct-out","__service_tag":"exclusion-rule-tag"}],"rule_set":[],"final":"direct-out"}}'
+        fakeip_subnet_lists='[]'
+        sing_box_configure_dns
+        configure_routing_for_section_lists px
+        configure_routing_for_section_lists dn
+        prune_fakeip_dns_rule_without_lists
+
+        echo "px-route-sets=$(printf '%s' "$config" | jq -c '[.route.rules[] | select(.outbound == "px-out") | (.rule_set // [] | if type=="array" then . else [.] end)[]] | sort')"
+        echo "px-dns-sets=$(printf '%s' "$config" | jq -c --arg f "$SB_FAKEIP_DNS_RULE_TAG" '[.dns.rules[] | select(.__service_tag == $f) | (.rule_set // [] | if type=="array" then . else [.] end)[]] | sort')"
+        echo "px-https-sets=$(printf '%s' "$config" | jq -c '[.dns.rules[] | select(.action == "reject" and .query_type == "HTTPS") | (.rule_set // [] | if type=="array" then . else [.] end)[]] | sort')"
+        echo "px-fakeip-subnets=$(printf '%s' "$fakeip_subnet_lists" | jq -c 'sort')"
+        echo "dn-rulesets=$(printf '%s' "$config" | jq -c '[.route.rule_set[].tag | select(startswith("dn-"))] | sort')"
+
+        # 3. Build real .srs, .json, .lst fixtures and test import_custom_rulesets end-to-end
+        printf '{"version":3,"rules":[{"domain_suffix":["srs-dom.example"]}]}\n' > "$work/fixtures/doms.json"
+        sing-box rule-set compile "$work/fixtures/doms.json" -o "$work/fixtures/doms.srs" > /dev/null 2>&1
+
+        printf '{"version":3,"rules":[{"ip_cidr":["198.51.100.0/24"]},{"ip_cidr":["203.0.113.0/24"],"network":["udp"],"port_range":["50000:65535"]},{"ip_cidr":["192.0.2.0/24"],"invert":true},{"ip_cidr":["198.18.10.0/24"],"source_ip_cidr":["10.0.0.0/8"]}]}\n' > "$work/fixtures/ips.json"
+
+        printf '{"version":3,"rules":[{"domain_suffix":["tachyon.example"]},{"ip_cidr":["192.0.2.128/25"]}]}\n' > "$work/fixtures/tachyon.json"
+        sing-box rule-set compile "$work/fixtures/tachyon.json" -o "$work/fixtures/tachyon.srs" > /dev/null 2>&1
+
+        printf '# comment\r\n// slash comment\r\n.Leading.Example\r\nfull:Exact.Example\r\ndomain:Suf.Example\r\nkeyword:kwtest\r\nregex:^good[0-9]+\\.example$\r\nregex:[broken\r\n203.0.113.5\r\n198.51.100.64/26\r\n2001:db8:cafe::1\r\n2001:db8:beef::/48\r\n' > "$work/fixtures/mixed.lst"
+
+        printf '{"version":3,"rules":[{"package_name":["com.example.app"]},{"process_name":["curl"]}]}\n' > "$work/fixtures/android.json"
+        printf '<html><body>404 Not Found</body></html>\n' > "$work/fixtures/html.txt"
+        printf '<!DOCTYPE html>\n<html>\n<head><title>403 Forbidden</title></head>\n<body>\n<p>\nForbidden\n</p>\n</body>\n</html>\n' > "$work/fixtures/html_multi.txt"
+        printf '{"version":3,"rules":[{"ip_cidr":["198.51.100.0/24","NOT_AN_IP","999.999.999.999/32"]}]}\n' > "$work/fixtures/bad_cidr.json"
+
+        : > "$work/nft.log"
+        FAIL_ALL=0
+        download_with_backup() {
+            local _fn="$1" _url="$2" _dst="$3"
+            [ "$FAIL_ALL" -eq 1 ] && return 1
+            case "$_url" in
+            https://cdn.example.net/doms.srs*) cp "$work/fixtures/doms.srs" "$_dst" ;;
+            https://cdn.example.net/ips.json) cp "$work/fixtures/ips.json" "$_dst" ;;
+            https://cdn.example.net/tachyon) cp "$work/fixtures/tachyon.srs" "$_dst" ;;
+            https://cdn.example.net/mixed.lst) cp "$work/fixtures/mixed.lst" "$_dst" ;;
+            https://cdn.example.net/android.json) cp "$work/fixtures/android.json" "$_dst" ;;
+            https://cdn.example.net/html.txt) cp "$work/fixtures/html.txt" "$_dst" ;;
+            https://cdn.example.net/html_multi.txt) cp "$work/fixtures/html_multi.txt" "$_dst" ;;
+            https://cdn.example.net/bad_cidr.json) cp "$work/fixtures/bad_cidr.json" "$_dst" ;;
+            https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/ru-bundle.srs) cp "$work/fixtures/doms.srs" "$_dst" ;;
+            *) return 1 ;;
+            esac
+        }
+        populate_netshift_subnets_from_file() {
+            local _f="$1"
+            while IFS= read -r _line; do
+                [ -n "$_line" ] || continue
+                printf '%s|%s\n' "$NFT_SUBNET_SET" "$_line" >> "$work/nft.log"
+            done < "$_f"
+        }
+
+        # Toggle off is a no-op
+        import_custom_rulesets off
+        echo "off-import-rc=$?"
+        echo "off-import-files=$(ls "$TMP_RULESET_FOLDER"/off-custom-* 2> /dev/null | wc -l | tr -d ' ')"
+
+        # Proxy full mixed import
+        import_custom_rulesets px
+        echo "px-import-rc=$?"
+        dom_f="$TMP_RULESET_FOLDER/px-custom-domains-ruleset.json"
+        sub_f="$TMP_RULESET_FOLDER/px-custom-subnets-ruleset.json"
+        echo "dom-has-empty-obj=$(jq -c '[.rules[] | select(length == 0)] | length' "$dom_f")"
+        echo "dom-has-ip-or-pkg=$(jq -c '[.rules[] | select(has("ip_cidr") or has("package_name") or has("process_name"))] | length' "$dom_f")"
+        echo "dom-suffixes=$(jq -c '[.rules[].domain_suffix[]?] | sort' "$dom_f")"
+        echo "dom-full=$(jq -c '[.rules[].domain[]?] | sort' "$dom_f")"
+        echo "dom-kw=$(jq -c '[.rules[].domain_keyword[]?] | sort' "$dom_f")"
+        echo "dom-regex=$(jq -c '[.rules[].domain_regex[]?] | sort' "$dom_f")"
+        echo "sub-has-empty-obj=$(jq -c '[.rules[] | select(length == 0)] | length' "$sub_f")"
+        echo "sub-cidrs=$(jq -c '[.rules[].ip_cidr[]?] | sort' "$sub_f")"
+        echo "sub-compound=$(jq -c '[.rules[] | select(has("port_range")) | {ip_cidr,network,port_range}]' "$sub_f")"
+        echo "px-nft-cidrs=$(sort -u "$work/nft.log" | awk '{printf "%s%s", (NR>1?",":""), $0}')"
+
+        # package_name-only URL yields {"version":3,"rules":[]} (never {})
+        CR_pkg_connection_type=proxy
+        CR_pkg_custom_rulesets_enabled=1
+        CR_pkg_custom_rulesets="https://cdn.example.net/android.json"
+        import_custom_rulesets pkg
+        echo "pkg-dom-json=$(cat "$TMP_RULESET_FOLDER/pkg-custom-domains-ruleset.json")"
+        echo "pkg-sub-json=$(cat "$TMP_RULESET_FOLDER/pkg-custom-subnets-ruleset.json")"
+
+        # HTML 200 garbage rejected, and all-download failure preserves existing files
+        before_dom="$(cat "$dom_f")"
+        before_sub="$(cat "$sub_f")"
+        FAIL_ALL=1
+        import_custom_rulesets px
+        echo "fail-all-rc=$?"
+        [ "$(cat "$dom_f")" = "$before_dom" ] && [ "$(cat "$sub_f")" = "$before_sub" ] && echo "fail-all-preserved=1" || echo "fail-all-preserved=0"
+        FAIL_ALL=0
+
+        CR_bad_connection_type=proxy
+        CR_bad_custom_rulesets_enabled=1
+        CR_bad_custom_rulesets="https://cdn.example.net/html.txt"
+        import_custom_rulesets bad
+        echo "html-reject-rc=$?"
+
+        CR_badm_connection_type=proxy
+        CR_badm_custom_rulesets_enabled=1
+        CR_badm_custom_rulesets="https://cdn.example.net/html_multi.txt"
+        import_custom_rulesets badm
+        echo "html-multi-reject-rc=$?"
+        echo "html-multi-files=$(ls "$TMP_RULESET_FOLDER"/badm-custom-* 2> /dev/null | wc -l | tr -d ' ')"
+
+        CR_badip_connection_type=proxy
+        CR_badip_custom_rulesets_enabled=1
+        CR_badip_custom_rulesets="https://cdn.example.net/bad_cidr.json"
+        import_custom_rulesets badip
+        echo "bad-cidr-reject-rc=$?"
+        echo "bad-cidr-files=$(ls "$TMP_RULESET_FOLDER"/badip-custom-* 2> /dev/null | wc -l | tr -d ' ')"
+
+        # Malformed JSON alongside a valid URL: bad URL is skipped without poisoning the valid URL or nft
+        : > "$work/nft.log"
+        CR_goodbad_connection_type=proxy
+        CR_goodbad_custom_rulesets_enabled=1
+        CR_goodbad_custom_rulesets="https://cdn.example.net/doms.srs https://cdn.example.net/bad_cidr.json"
+        import_custom_rulesets goodbad
+        echo "goodbad-rc=$?"
+        echo "goodbad-dom=$(jq -c '[.rules[].domain_suffix[]?]' "$TMP_RULESET_FOLDER/goodbad-custom-domains-ruleset.json")"
+        echo "goodbad-sub=$(cat "$TMP_RULESET_FOLDER/goodbad-custom-subnets-ruleset.json")"
+        echo "goodbad-nft-lines=$(wc -l < "$work/nft.log" | tr -d ' ')"
+
+        # DNS section skips subnets and nft population
+        : > "$work/nft.log"
+        rm -f "$TMP_RULESET_FOLDER"/dn-custom-*
+        import_custom_rulesets dn
+        echo "dn-import-rc=$?"
+        echo "dn-dom-exists=$([ -s "$TMP_RULESET_FOLDER/dn-custom-domains-ruleset.json" ] && echo 1 || echo 0)"
+        echo "dn-sub-exists=$([ -e "$TMP_RULESET_FOLDER/dn-custom-subnets-ruleset.json" ] && echo 1 || echo 0)"
+        echo "dn-nft-lines=$(wc -l < "$work/nft.log" | tr -d ' ')"
+
+        # Exclusion + bypass_singbox=1 targets @netshift_bypass
+        : > "$work/nft.log"
+        CR_ex_connection_type=exclusion
+        CR_ex_bypass_singbox=1
+        CR_ex_custom_rulesets_enabled=1
+        CR_ex_custom_rulesets="https://cdn.example.net/tachyon"
+        import_custom_rulesets ex
+        echo "ex-bypass-nft=$(cat "$work/nft.log")"
+
+        # non_github_only filter: preserves populated mixed section, updates pure non-GitHub section
+        CR_mix_connection_type=proxy
+        CR_mix_custom_rulesets_enabled=1
+        CR_mix_custom_rulesets="https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/ru-bundle.srs https://cdn.example.net/tachyon"
+        import_custom_rulesets mix "all"
+        mix_before="$(cat "$TMP_RULESET_FOLDER/mix-custom-domains-ruleset.json")"
+        import_custom_rulesets mix "non_github_only"
+        mix_after="$(cat "$TMP_RULESET_FOLDER/mix-custom-domains-ruleset.json")"
+        [ "$mix_before" = "$mix_after" ] && echo "non-gh-preserves-mixed=1" || echo "non-gh-preserves-mixed=0"
+
+        CR_nongh_connection_type=proxy
+        CR_nongh_custom_rulesets_enabled=1
+        CR_nongh_custom_rulesets="https://cdn.example.net/tachyon"
+        import_custom_rulesets nongh "non_github_only"
+        echo "non-gh-updates-own=$(jq -c '[.rules[].domain_suffix[]?]' "$TMP_RULESET_FOLDER/nongh-custom-domains-ruleset.json")"
+
+        # support_mask_uci masks custom_rulesets
+        masked="$(printf '{"values":{"main":{".type":"section","custom_rulesets_enabled":"1","custom_rulesets":["https://secret.example/a.srs","https://secret.example/b.json"]}}}' | support_mask_uci | jq -c '.main.custom_rulesets')"
+        echo "support-masked=$masked"
+
+        # 4. Real sing-box 1.14 check + run with ACTUAL generated custom ruleset files + dns_https_query=direct_only
+        if [ -x /usr/local/bin/sing-box-1.14 ]; then
+            sb14=/usr/local/bin/sing-box-1.14
+            jq -nc --arg dom "$dom_f" --arg sub "$sub_f" '
+                {
+                    log:{level:"error"},
+                    dns:{
+                        servers:[
+                            {type:"local",tag:"dns-server"},
+                            {type:"fakeip",tag:"fakeip-server",inet4_range:"198.18.0.0/15"}
+                        ],
+                        rules:[
+                            {action:"reject",query_type:"HTTPS",rule_set:["px-custom-domains-ruleset"]},
+                            {action:"route",server:"fakeip-server",query_type:["A"],rule_set:["px-custom-domains-ruleset"]}
+                        ],
+                        final:"dns-server"
+                    },
+                    inbounds:[{type:"mixed",tag:"tproxy-in",listen:"127.0.0.1",listen_port:16884}],
+                    outbounds:[{type:"direct",tag:"direct-out"},{type:"direct",tag:"px-out"}],
+                    route:{
+                        final:"direct-out",
+                        default_domain_resolver:"dns-server",
+                        rule_set:[
+                            {type:"local",tag:"px-custom-domains-ruleset",format:"source",path:$dom},
+                            {type:"local",tag:"px-custom-subnets-ruleset",format:"source",path:$sub}
+                        ],
+                        rules:[
+                            {inbound:"tproxy-in",rule_set:["px-custom-domains-ruleset","px-custom-subnets-ruleset"],action:"route",outbound:"px-out"}
+                        ]
+                    }
+                }' > "$work/sb14-custom.json"
+            config="$(cat "$work/sb14-custom.json")"
+            FAKEIP_SUBNET_DNS_OFFSET=0
+            fakeip_subnet_lists='["px-custom-subnets-ruleset"]'
+            configure_fakeip_subnets
+            printf '%s' "$config" > "$work/sb14-custom.json"
+            if "$sb14" -c "$work/sb14-custom.json" check > /dev/null 2>&1; then
+                echo "sb14-custom-check=ok"
+            else
+                echo "sb14-custom-check=FAIL"
+            fi
+            "$sb14" -c "$work/sb14-custom.json" run > "$work/sb14-custom.log" 2>&1 &
+            sb_pid=$!
+            sleep 1
+            if kill -0 "$sb_pid" 2> /dev/null; then
+                echo "sb14-custom-run=ok"
+                kill "$sb_pid" 2> /dev/null || true
+                wait "$sb_pid" 2> /dev/null || true
+            else
+                echo "sb14-custom-run=FAIL:$(tr '\n' ' ' < "$work/sb14-custom.log")"
+            fi
+        fi
+    )"
+
+    rm -rf "$work"
+
+    _cr() { expect_line "$out" "$1" "$2"; }
+    _cr "toggle OFF: section_has_enabled_lists returns false" "off-has-lists=0"
+    _cr "toggle OFF: add_cron_job creates no cron entry" "off-cron-lines=0"
+    _cr "toggle OFF: configure_routing_for_section_lists emits no custom rule-sets" "off-rulesets=[]"
+    _cr "toggle ON: section_has_enabled_lists returns true" "on-has-lists=1"
+    _cr "toggle ON: add_cron_job creates list_update cron entry" "on-cron-lines=1"
+    _cr "proxy section attaches both custom domains and subnets to route.rules" 'px-route-sets=["px-custom-domains-ruleset","px-custom-subnets-ruleset"]'
+    _cr "proxy FakeIP DNS attaches ONLY custom domains ruleset" 'px-dns-sets=["px-custom-domains-ruleset"]'
+    _cr "dns_https_query=direct_only attaches ONLY custom domains ruleset" 'px-https-sets=["px-custom-domains-ruleset"]'
+    _cr "custom subnets ruleset enrolls in fakeip_subnet_lists" 'px-fakeip-subnets=["px-custom-subnets-ruleset"]'
+    _cr "DNS section creates ONLY custom domains ruleset (no subnets)" 'dn-rulesets=["dn-custom-domains-ruleset"]'
+    _cr "toggle OFF: import_custom_rulesets is a no-op" "off-import-rc=0"
+    _cr "toggle OFF: import_custom_rulesets writes no files" "off-import-files=0"
+    _cr "mixed .srs/.json/extensionless/.lst/android import succeeds (invalid ftp skipped)" "px-import-rc=0"
+    _cr "merged domains JSON has zero empty {} rule objects" "dom-has-empty-obj=0"
+    _cr "merged domains JSON contains no ip_cidr/package_name/process_name" "dom-has-ip-or-pkg=0"
+    _cr "merged domains JSON keeps all domain_suffix entries across .srs/.lst" 'dom-suffixes=["leading.example","srs-dom.example","suf.example","tachyon.example"]'
+    _cr "merged domains JSON keeps full: exact domains" 'dom-full=["exact.example"]'
+    _cr "merged domains JSON keeps keyword: entries" 'dom-kw=["kwtest"]'
+    _cr "merged domains JSON keeps valid regex and drops broken regex:[broken" 'dom-regex=["^good[0-9]+\\.example$"]'
+    _cr "merged subnets JSON has zero empty {} rule objects" "sub-has-empty-obj=0"
+    _cr "merged subnets JSON splits CIDRs and drops inverted & source_ip_cidr rules" 'sub-cidrs=["192.0.2.128/25","198.51.100.0/24","198.51.100.64/26","2001:db8:beef::/48","2001:db8:cafe::1/128","203.0.113.0/24","203.0.113.5/32"]'
+    _cr "merged subnets JSON preserves compound {ip_cidr,network,port_range} rule" 'sub-compound=[{"ip_cidr":["203.0.113.0/24"],"network":["udp"],"port_range":["50000:65535"]}]'
+    _cr "nftables importer receives all flat IPv4+IPv6 CIDRs from .srs/.json/.lst" "px-nft-cidrs=netshift_subnets|192.0.2.128/25,netshift_subnets|198.51.100.0/24,netshift_subnets|198.51.100.64/26,netshift_subnets|2001:db8:beef::/48,netshift_subnets|2001:db8:cafe::1/128,netshift_subnets|203.0.113.0/24,netshift_subnets|203.0.113.5/32"
+    _cr "package_name/process_name-only JSON yields clean empty domains rules array" 'pkg-dom-json={"version":3,"rules":[]}'
+    _cr "package_name/process_name-only JSON yields clean empty subnets rules array" 'pkg-sub-json={"version":3,"rules":[]}'
+    _cr "all-download failure returns non-zero" "fail-all-rc=1"
+    _cr "all-download failure preserves previous custom ruleset files" "fail-all-preserved=1"
+    _cr "HTML 200 error response is rejected cleanly" "html-reject-rc=1"
+    _cr "multi-line HTML 403/404 page is rejected cleanly" "html-multi-reject-rc=1"
+    _cr "multi-line HTML rejection writes no ruleset files" "html-multi-files=0"
+    _cr "malformed ip_cidr JSON is rejected cleanly by sing-box validation" "bad-cidr-reject-rc=1"
+    _cr "malformed ip_cidr JSON writes no poisoning ruleset files" "bad-cidr-files=0"
+    _cr "bad URL alongside valid URL returns partial error rc=1" "goodbad-rc=1"
+    _cr "valid URL still updates domains when sibling URL has malformed ip_cidr" 'goodbad-dom=["srs-dom.example"]'
+    _cr "malformed sibling URL does not poison merged subnets JSON" 'goodbad-sub={"version":3,"rules":[]}'
+    _cr "malformed sibling URL does not append CIDRs to nftables" "goodbad-nft-lines=0"
+    _cr "DNS section import succeeds" "dn-import-rc=0"
+    _cr "DNS section writes domains ruleset" "dn-dom-exists=1"
+    _cr "DNS section does NOT write subnets ruleset" "dn-sub-exists=0"
+    _cr "DNS section does NOT populate nftables" "dn-nft-lines=0"
+    _cr "exclusion + bypass_singbox=1 populates @netshift_bypass" "ex-bypass-nft=netshift_bypass|192.0.2.128/25"
+    _cr "non_github_only preserves already-populated mixed GitHub+non-GitHub section" "non-gh-preserves-mixed=1"
+    _cr "non_github_only updates pure non-GitHub section cleanly" 'non-gh-updates-own=["tachyon.example"]'
+    _cr "support_mask_uci masks custom_rulesets URLs" 'support-masked=["<2 entries>"]'
+    if [ -x /usr/local/bin/sing-box-1.14 ]; then
+        _cr "sing-box 1.14 check accepts split custom ruleset config" "sb14-custom-check=ok"
+        _cr "sing-box 1.14 runs cleanly with split custom rulesets + dns_https_query=direct_only" "sb14-custom-run=ok"
+    fi
 }
 
 main "$@"

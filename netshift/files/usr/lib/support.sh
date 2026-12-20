@@ -49,7 +49,7 @@ support_mask_uci() {
         def dns_options: ["dns_server", "domain_resolver_dns_server", "bootstrap_dns_server", "dns_pool_server", "own_dns_server"];
         def link_options: ["proxy_string", "selector_proxy_links", "urltest_proxy_links", "selector_proxy_links_text", "urltest_proxy_links_text"];
         def data_options: ["user_domains", "user_domains_text", "user_subnets", "user_subnets_text", "fully_routed_ips", "routing_excluded_ips",
-                           "local_domain_lists", "local_subnet_lists", "remote_domain_lists", "remote_subnet_lists", "source_network_interfaces",
+                           "local_domain_lists", "local_subnet_lists", "remote_domain_lists", "remote_subnet_lists", "custom_rulesets", "source_network_interfaces",
                            "subscription_url", "outbound_json", "dns_hijack_ips",
                            "dns_client_subnet"];
         .values // {}

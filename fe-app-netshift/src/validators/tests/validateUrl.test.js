@@ -11,6 +11,18 @@ const validUrls = [
   ['IPv4 host with port and path', 'https://91.199.111.52:2096/sub/abc'],
   ['IPv4 host with path', 'http://10.0.0.1/x'],
   ['Bracketed IPv6 host with port and path', 'https://[2001:db8::1]:2096/sub'],
+  [
+    'GitHub raw SRS rule-set',
+    'https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/ru-bundle.srs',
+  ],
+  [
+    'jsDelivr SRS rule-set with @branch',
+    'https://cdn.jsdelivr.net/gh/legiz-ru/sb-rule-sets@main/ru-bundle.srs',
+  ],
+  [
+    'Rule-set JSON with query string',
+    'https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/json/telegram.json?token=abc&v=1',
+  ],
 ];
 
 const invalidUrls = [

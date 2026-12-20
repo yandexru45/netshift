@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: NETSHIFT\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-13 16:16+0300\n"
-"PO-Revision-Date: 2026-12-13 16:16+0300\n"
+"POT-Creation-Date: 2026-12-20 14:04+0300\n"
+"PO-Revision-Date: 2026-12-20 14:04+0300\n"
 "Last-Translator: review\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -118,6 +118,9 @@ msgstr "Добавить сервер: выберите из списка или
 
 msgid "Add feeds from a list"
 msgstr "Добавить ленты из списка"
+
+msgid "Add one or more rule-set URLs (.srs binary, .json source, or plain .lst). Downloaded on start and scheduled updates; separate from custom domain/subnet lists."
+msgstr "Добавьте один или несколько URL наборов правил (бинарные .srs, исходные .json или текстовые .lst). Загружаются при запуске и плановых обновлениях; отдельно от списков доменов и подсетей."
 
 msgid "Add one or more subscription URLs to fetch proxy configurations from. All feeds are downloaded and merged. A link of the INCY apps (incy://crypt1/...) is replaced by the address it holds when you save."
 msgstr "Добавьте один или несколько URL подписок для получения конфигураций прокси. Все источники загружаются и объединяются. Ссылка приложений INCY (incy://crypt1/...) при сохранении заменяется адресом, который в ней записан."
@@ -509,6 +512,15 @@ msgstr "Свой DNS: %s"
 msgid "Custom domains"
 msgstr "Свои домены"
 
+msgid "Custom Rule-Set URLs"
+msgstr "URL своих наборов правил"
+
+msgid "Custom Rule-Sets"
+msgstr "Свои наборы правил (rule-set)"
+
+msgid "Custom rule-sets: %s"
+msgstr "Свои наборы правил: %s"
+
 msgid "Custom subnets"
 msgstr "Свои подсети"
 
@@ -769,6 +781,9 @@ msgstr "Включить встроенный DNS-резолвер для дом
 
 msgid "Enable DNS resolve to get real IP when routing"
 msgstr "Разрешать домены в реальные IP-адреса перед маршрутизацией в outbound"
+
+msgid "Enable downloading additional rule-set URLs (.srs, .json, or plain .lst domain/IP lists) on VPN start and scheduled updates. Mixed domain and IP rule-sets are split automatically."
+msgstr "Включить загрузку дополнительных наборов правил по URL (.srs, .json или текстовые .lst со списками доменов/IP) при запуске VPN и плановых обновлениях. Смешанные наборы доменов и IP разделяются автоматически."
 
 msgid "Enable IPv6 Support"
 msgstr "Включить поддержку IPv6"
@@ -1393,6 +1408,9 @@ msgstr "Установлена последняя версия"
 
 msgid "Leave a dead server chosen by hand"
 msgstr "Уходить с мёртвого сервера, выбранного вручную"
+
+msgid "Legiz RU Bundle restrictions"
+msgstr "Ограничения Legiz RU Bundle"
 
 msgid "Light build of the extended core for low-flash devices (~10 MB instead of ~105 MB)"
 msgstr "Лёгкая сборка расширенного ядра для устройств с малой Flash (~10 МБ вместо ~105 МБ)"
@@ -2746,6 +2764,9 @@ msgstr "WAN-интерфейс для EDNS Client Subnet"
 
 msgid "Warning: %s cannot be used together with %s. Previous selections have been removed."
 msgstr "Предупреждение: %s нельзя использовать вместе с %s. Предыдущие варианты были удалены."
+
+msgid "Warning: Legiz RU Bundle can only be used with %s. %s already in Legiz RU Bundle and have been removed from selection."
+msgstr "Предупреждение: Legiz RU Bundle может быть использован только с %s. %s уже есть в Legiz RU Bundle и удалены из выбранных."
 
 msgid "Warning: Russia inside can only be used with %s. %s already in Russia inside and have been removed from selection."
 msgstr "Предупреждение: Russia inside может быть использован только с %s. %s уже есть в Russia inside и будет удален из выбранных."

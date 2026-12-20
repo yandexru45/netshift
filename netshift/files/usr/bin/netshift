@@ -3375,11 +3375,13 @@ dnsmasq_restore() {
 
 add_cron_job() {
     local section="$1"
-    local community_lists remote_domain_lists remote_subnet_lists update_interval cron_job current_crontab
+    local community_lists remote_domain_lists remote_subnet_lists custom_rulesets_enabled custom_rulesets update_interval cron_job current_crontab
     local list_job_pattern='^.* /usr/bin/netshift list_update$'
     config_get community_lists "$section" "community_lists"
     config_get remote_domain_lists "$section" "remote_domain_lists"
     config_get remote_subnet_lists "$section" "remote_subnet_lists"
+    config_get_bool custom_rulesets_enabled "$section" "custom_rulesets_enabled" 0
+    config_get custom_rulesets "$section" "custom_rulesets"
     config_get update_interval "settings" "update_interval"
 
     case "$update_interval" in
@@ -3406,7 +3408,8 @@ add_cron_job() {
 
     if [ -n "$community_lists" ] ||
         [ -n "$remote_domain_lists" ] ||
-        [ -n "$remote_subnet_lists" ]; then
+        [ -n "$remote_subnet_lists" ] ||
+        { [ "$custom_rulesets_enabled" -eq 1 ] && [ -n "$custom_rulesets" ]; }; then
         current_crontab="$(crontab -l 2>/dev/null)"
         [ "$(printf '%s\n' "$current_crontab" | grep "$list_job_pattern")" = "$cron_job" ] && return 0
         if {
@@ -3935,6 +3938,9 @@ list_update() {
 
     if [ "$passed" -eq 0 ]; then
         echolog "❌ GitHub connection check failed after $curl_attempts attempts"
+        if ensure_nft_ready_for_list_update; then
+            foreach_active_section import_custom_rulesets "section" "non_github_only" || true
+        fi
         return 1
     fi
 
@@ -3955,6 +3961,7 @@ list_update() {
     foreach_active_section import_community_subnet_lists "section" || update_failed=1
     foreach_active_section import_domains_from_remote_domain_lists "section" || update_failed=1
     foreach_active_section import_subnets_from_remote_subnet_lists "section" || update_failed=1
+    foreach_active_section import_custom_rulesets "section" || update_failed=1
 
     if [ "$update_failed" -eq 0 ]; then
         echolog "✅ Lists update completed successfully"
@@ -7982,7 +7989,8 @@ configure_routing_for_section_lists() {
     fi
 
     local community_lists user_domain_list_type user_subnet_list_type local_domain_lists local_subnet_lists \
-        remote_domain_lists remote_subnet_lists section_connection_type route_rule_tag resolve_real_ip_for_routing outbound_tag own_dns_tags
+        remote_domain_lists remote_subnet_lists custom_rulesets_enabled custom_rulesets section_connection_type \
+        route_rule_tag resolve_real_ip_for_routing outbound_tag own_dns_tags
     config_get community_lists "$section" "community_lists"
     config_get user_domain_list_type "$section" "user_domain_list_type" "disabled"
     config_get user_subnet_list_type "$section" "user_subnet_list_type" "disabled"
@@ -7990,6 +7998,8 @@ configure_routing_for_section_lists() {
     config_get local_subnet_lists "$section" "local_subnet_lists"
     config_get remote_domain_lists "$section" "remote_domain_lists"
     config_get remote_subnet_lists "$section" "remote_subnet_lists"
+    config_get_bool custom_rulesets_enabled "$section" "custom_rulesets_enabled" 0
+    config_get custom_rulesets "$section" "custom_rulesets"
     config_get section_connection_type "$section" "connection_type"
     config_get_bool resolve_real_ip_for_routing "$section" "resolve_real_ip_for_routing" 0
 
@@ -8137,7 +8147,7 @@ configure_routing_for_section_lists() {
 
     if [ -n "$community_lists" ]; then
         log "Processing community list routing rules for '$section' section"
-        config_list_foreach "$section" "community_lists" configure_community_list_handler "$section" "$route_rule_tag"
+        config_list_foreach "$section" "community_lists" configure_community_list_handler "$section" "$route_rule_tag" "$section_connection_type"
     fi
 
     if [ "$user_domain_list_type" != "disabled" ]; then
@@ -8172,6 +8182,14 @@ configure_routing_for_section_lists() {
             "subnets" "$section" "$route_rule_tag"
     fi
 
+    if [ "$custom_rulesets_enabled" -eq 1 ] && [ -n "$custom_rulesets" ]; then
+        log "Processing custom rule-sets routing rules for '$section' section"
+        prepare_source_ruleset "$section" "custom" "domains" "$route_rule_tag"
+        if [ "$section_connection_type" != "dns" ]; then
+            prepare_source_ruleset "$section" "custom" "subnets" "$route_rule_tag"
+        fi
+    fi
+
     if [ -n "${list_source_ips:-}" ]; then
         config_list_foreach "$section" "list_source_ips" include_source_ip_in_routing_handler "$route_rule_tag"
         if [ -n "${SECTION_RESOLVE_RULE_TAG:-}" ]; then
@@ -8183,21 +8201,50 @@ configure_routing_for_section_lists() {
     fi
 }
 
+get_community_list_srs_url() {
+    local service="$1"
+
+    case "$service" in
+    legiz_ru_bundle) echo "${LEGIZ_BASE_URL}/ru-bundle.srs" ;;
+    legiz_rknasnblock) echo "${LEGIZ_BASE_URL}/rknasnblock.srs" ;;
+    legiz_no_russia_hosts) echo "${LEGIZ_BASE_URL}/no-russia-hosts.srs" ;;
+    legiz_discord_voice) echo "${LEGIZ_BASE_URL}/discord-voice-ip-list.srs" ;;
+    *) echo "${SRS_MAIN_URL}/${service}.srs" ;;
+    esac
+}
+
+community_list_is_subnets_only() {
+    case "$1" in
+    legiz_rknasnblock | legiz_discord_voice) return 0 ;;
+    *) return 1 ;;
+    esac
+}
+
 configure_community_list_handler() {
     local tag="$1"
     local section="$2"
     local route_rule_tag="$3"
+    local conn_type="${4:-}"
+
+    if community_list_is_subnets_only "$tag" && [ "$conn_type" = "dns" ]; then
+        log "Skipping subnet-only community list '$tag' for DNS section '$section'" "debug"
+        return 0
+    fi
 
     local ruleset_tag format url update_interval detour
     ruleset_tag="$(get_ruleset_tag "$section" "$tag" "community")"
     format="binary"
-    url="$SRS_MAIN_URL/$tag.srs"
+    url="$(get_community_list_srs_url "$tag")"
     detour="$(get_download_detour_tag)"
     config_get update_interval "settings" "update_interval" "1d"
 
     config=$(sing_box_cm_add_remote_ruleset "$config" "$ruleset_tag" "$format" "$url" "$detour" "$update_interval")
-    patch_section_route_rule_set "$route_rule_tag" "$ruleset_tag"
-    patch_section_dns_rule_set "$ruleset_tag"
+    if community_list_is_subnets_only "$tag"; then
+        patch_section_route_rule_set "$route_rule_tag" "$ruleset_tag" "subnets"
+    else
+        patch_section_route_rule_set "$route_rule_tag" "$ruleset_tag" "domains"
+        patch_section_dns_rule_set "$ruleset_tag"
+    fi
 }
 
 # True when the rule tagged $2 in $1 ("route" or "dns") already references the
@@ -8760,6 +8807,14 @@ import_community_service_subnet_list_handler() {
                 "@$NFT_DISCORD_SET_NAME" udp dport '{ 19000-20000, 50000-65535 }' meta mark set "$NFT_FAKEIP_MARK" counter
         fi
         ;;
+    "legiz_rknasnblock")
+        import_subnets_from_remote_json_file "$SUBNETS_LEGIZ_RKNASNBLOCK"
+        return $?
+        ;;
+    "legiz_discord_voice")
+        import_subnets_from_remote_json_file "$SUBNETS_LEGIZ_DISCORD_VOICE"
+        return $?
+        ;;
     *) return 0 ;;
     esac
 
@@ -8966,6 +9021,145 @@ import_subnets_from_remote_plain_file() {
     populate_netshift_subnets_from_file "$tmpfile"
 
     rm -f "$tmpfile"
+}
+
+_import_custom_ruleset_url_handler() {
+    local url="$1"
+    local section="$2"
+    local filter_mode="$3"
+    local include_subnets="$4"
+    local http_proxy_address="$5"
+    local _cr_work="$6"
+    local dom_chunks="$7"
+    local sub_chunks="$8"
+    local cidrs_file="$9"
+    local raw_file json_file dom_part sub_part
+
+    url="$(printf '%s' "$url" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    [ -n "$url" ] || return 0
+
+    if ! custom_ruleset_url_is_valid "$url"; then
+        log "Skipping invalid custom rule-set URL in section '$section': $(redact_url_for_log "$url")" "warn"
+        return 0
+    fi
+
+    if [ "$filter_mode" = "non_github_only" ] && custom_ruleset_url_is_github "$url"; then
+        CUSTOM_RULESET_SKIPPED_GITHUB=$((CUSTOM_RULESET_SKIPPED_GITHUB + 1))
+        return 0
+    fi
+
+    CUSTOM_RULESET_ATTEMPTED=$((CUSTOM_RULESET_ATTEMPTED + 1))
+    raw_file="$_cr_work/raw.$$.$CUSTOM_RULESET_ATTEMPTED"
+    json_file="$_cr_work/parsed.$$.$CUSTOM_RULESET_ATTEMPTED.json"
+    dom_part="$_cr_work/dom.$$.$CUSTOM_RULESET_ATTEMPTED.json"
+    sub_part="$_cr_work/sub.$$.$CUSTOM_RULESET_ATTEMPTED.json"
+
+    if ! download_with_backup download_to_file "$url" "$raw_file" "$http_proxy_address" 3 || [ ! -s "$raw_file" ]; then
+        log "Failed to download custom rule-set for section '$section': $(redact_url_for_log "$url")" "warn"
+        rm -f "$raw_file"
+        CUSTOM_RULESET_FAILED=$((CUSTOM_RULESET_FAILED + 1))
+        return 0
+    fi
+
+    if ! custom_ruleset_convert_raw_to_json "$url" "$raw_file" "$json_file"; then
+        log "Failed to parse custom rule-set for section '$section': $(redact_url_for_log "$url")" "warn"
+        rm -f "$raw_file" "$json_file"
+        CUSTOM_RULESET_FAILED=$((CUSTOM_RULESET_FAILED + 1))
+        return 0
+    fi
+    rm -f "$raw_file"
+
+    if ! custom_ruleset_extract_split "$json_file" "$dom_part" "$sub_part" "$cidrs_file" "$include_subnets"; then
+        log "Failed to split custom rule-set for section '$section': $(redact_url_for_log "$url")" "warn"
+        rm -f "$json_file" "$dom_part" "$sub_part"
+        CUSTOM_RULESET_FAILED=$((CUSTOM_RULESET_FAILED + 1))
+        return 0
+    fi
+    rm -f "$json_file"
+
+    cat "$dom_part" >> "$dom_chunks"
+    if [ "$include_subnets" -eq 1 ]; then
+        cat "$sub_part" >> "$sub_chunks"
+    fi
+    rm -f "$dom_part" "$sub_part"
+    CUSTOM_RULESET_SUCCEEDED=$((CUSTOM_RULESET_SUCCEEDED + 1))
+}
+
+import_custom_rulesets() {
+    local section="$1"
+    local filter_mode="${2:-all}"
+    local enabled urls conn_type include_subnets _cr_work dom_chunks sub_chunks cidrs_file
+    local http_proxy_address dom_tag dom_target sub_tag sub_target rc=0
+
+    config_get_bool enabled "$section" "custom_rulesets_enabled" 0
+    [ "$enabled" -eq 1 ] || return 0
+
+    config_get urls "$section" "custom_rulesets"
+    [ -n "$urls" ] || return 0
+
+    config_get conn_type "$section" "connection_type" ""
+    include_subnets=1
+    [ "$conn_type" = "dns" ] && include_subnets=0
+
+    [ "$include_subnets" -eq 1 ] && nft_select_subnet_target "$section"
+
+    _cr_work="$(mktemp -d)" || return 1
+    dom_chunks="$_cr_work/dom.jsonl"
+    sub_chunks="$_cr_work/sub.jsonl"
+    cidrs_file="$_cr_work/cidrs.lst"
+    : > "$dom_chunks"
+    : > "$sub_chunks"
+    : > "$cidrs_file"
+
+    http_proxy_address="$(get_service_proxy_address)"
+    CUSTOM_RULESET_ATTEMPTED=0
+    CUSTOM_RULESET_SUCCEEDED=0
+    CUSTOM_RULESET_FAILED=0
+    CUSTOM_RULESET_SKIPPED_GITHUB=0
+
+    log "Importing custom rule-sets for '$section' section"
+    netshift_config_list_foreach "$section" "custom_rulesets" _import_custom_ruleset_url_handler \
+        "$section" "$filter_mode" "$include_subnets" "$http_proxy_address" "$_cr_work" "$dom_chunks" "$sub_chunks" "$cidrs_file"
+
+    if [ "$CUSTOM_RULESET_ATTEMPTED" -eq 0 ]; then
+        rm -rf "$_cr_work"
+        return 0
+    fi
+
+    if [ "$CUSTOM_RULESET_SUCCEEDED" -eq 0 ]; then
+        log "All custom rule-set downloads failed for section '$section'; keeping previous rule-set files" "warn"
+        rm -rf "$_cr_work"
+        return 1
+    fi
+
+    dom_tag="$(get_ruleset_tag "$section" "custom" "domains")"
+    dom_target="$TMP_RULESET_FOLDER/$dom_tag.json"
+    if [ "$CUSTOM_RULESET_SKIPPED_GITHUB" -gt 0 ] && [ -s "$dom_target" ] &&
+        jq -e '.rules | length > 0' "$dom_target" > /dev/null 2>&1; then
+        log "Preserving existing custom domain rule-set for '$section' while GitHub URLs are unreachable" "warn"
+    elif ! custom_ruleset_write_merged_json "$dom_chunks" "$dom_target"; then
+        log "Failed to write merged custom domain rule-set for section '$section'" "error"
+        rc=1
+    fi
+
+    if [ "$include_subnets" -eq 1 ]; then
+        sub_tag="$(get_ruleset_tag "$section" "custom" "subnets")"
+        sub_target="$TMP_RULESET_FOLDER/$sub_tag.json"
+        if [ "$CUSTOM_RULESET_SKIPPED_GITHUB" -gt 0 ] && [ -s "$sub_target" ] &&
+            jq -e '.rules | length > 0' "$sub_target" > /dev/null 2>&1; then
+            log "Preserving existing custom subnet rule-set for '$section' while GitHub URLs are unreachable" "warn"
+        elif ! custom_ruleset_write_merged_json "$sub_chunks" "$sub_target"; then
+            log "Failed to write merged custom subnet rule-set for section '$section'" "error"
+            rc=1
+        fi
+        if [ -s "$cidrs_file" ]; then
+            populate_netshift_subnets_from_file "$cidrs_file" || rc=1
+        fi
+    fi
+
+    rm -rf "$_cr_work"
+    [ "$CUSTOM_RULESET_FAILED" -eq 0 ] || rc=1
+    return "$rc"
 }
 
 ## Support functions
@@ -9233,7 +9427,7 @@ section_by_connection_type_exists() {
 section_has_enabled_lists() {
     local section="$1"
     local community_lists user_domain_list_type user_subnet_list_type local_domain_lists local_subnet_lists \
-        remote_domain_lists remote_subnet_lists
+        remote_domain_lists remote_subnet_lists custom_rulesets_enabled custom_rulesets
 
     section_is_disabled "$section" && return 1
 
@@ -9244,6 +9438,8 @@ section_has_enabled_lists() {
     config_get local_subnet_lists "$section" "local_subnet_lists"
     config_get remote_domain_lists "$section" "remote_domain_lists"
     config_get remote_subnet_lists "$section" "remote_subnet_lists"
+    config_get_bool custom_rulesets_enabled "$section" "custom_rulesets_enabled" 0
+    config_get custom_rulesets "$section" "custom_rulesets"
 
     if [ -n "$community_lists" ] ||
         [ "$user_domain_list_type" != "disabled" ] ||
@@ -9251,7 +9447,8 @@ section_has_enabled_lists() {
         [ -n "$local_domain_lists" ] ||
         [ -n "$local_subnet_lists" ] ||
         [ -n "$remote_domain_lists" ] ||
-        [ -n "$remote_subnet_lists" ]; then
+        [ -n "$remote_subnet_lists" ] ||
+        { [ "$custom_rulesets_enabled" -eq 1 ] && [ -n "$custom_rulesets" ]; }; then
         return 0
     else
         return 1

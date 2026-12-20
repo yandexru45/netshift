@@ -305,10 +305,468 @@ decompile_binary_ruleset() {
 }
 
 # Extracts all ip_cidr entries from a JSON ruleset file and writes them to an output file.
+# Supports both flat rules and non-inverted logical OR rules, and scalar or array ip_cidr.
 extract_ip_cidr_from_json_ruleset_to_file() {
     local json_file="$1"
     local output_file="$2"
 
     log "Extracting ip_cidr entries from $json_file to $output_file" "debug"
-    jq -r '.rules[]?.ip_cidr[]?' "$json_file" > "$output_file"
+    jq -r '
+        def emit_cidrs:
+            if type == "array" then .[] | strings
+            elif type == "string" then .
+            else empty end;
+        def walk_rules:
+            .[]? | objects | select((.invert // false) == false) |
+            if .type == "logical" then
+                if (.mode // "") == "or" then (.rules | walk_rules) else empty end
+            else
+                (.ip_cidr? | emit_cidrs)
+            end;
+        .rules | walk_rules
+    ' "$json_file" > "$output_file"
+}
+
+# True when $1 is a syntactic http:// or https:// URL with a non-empty host and no whitespace.
+custom_ruleset_url_is_valid() {
+    local url="$1"
+    local host
+
+    case "$url" in
+    "" | *[[:space:]]*) return 1 ;;
+    http://* | https://*) ;;
+    *) return 1 ;;
+    esac
+
+    host="${url#*://}"
+    host="${host%%[/?#]*}"
+    host="${host##*@}"
+    case "$host" in
+    \[*\]:*) host="${host#\[}"; host="${host%%\]*}" ;;
+    \[*\]) host="${host#\[}"; host="${host%\]}" ;;
+    *) host="${host%%:*}" ;;
+    esac
+    [ -n "$host" ]
+}
+
+# True when $1 points to a GitHub-hosted domain (used to allow non-GitHub custom
+# rule-sets to update even when github.com is unreachable).
+custom_ruleset_url_is_github() {
+    local host
+
+    host="$(printf '%s' "$(url_host_for_log "$1")" | tr 'A-Z' 'a-z')"
+    case "$host" in
+    github.com | *.github.com | githubusercontent.com | *.githubusercontent.com)
+        return 0
+        ;;
+    esac
+    return 1
+}
+
+# Extracts the lowercase file extension from a URL after stripping #fragment and ?query.
+custom_ruleset_url_extension() {
+    local clean="$1"
+
+    clean="${clean%%#*}"
+    clean="${clean%%\?*}"
+    clean="$(printf '%s' "$clean" | tr 'A-Z' 'a-z')"
+    url_get_file_extension "$clean"
+}
+
+# Parses a plain-text mixed domain/CIDR list into a sing-box v3 JSON ruleset in
+# single-pass awk + one jq --rawfile call (zero per-line forks).
+# Returns 1 if the file has non-comment content that yields zero valid entries
+# (e.g. an HTML error page returned with HTTP 200).
+custom_ruleset_parse_plain_to_json() {
+    local plain_file="$1"
+    local json_out="$2"
+    local work stats non_comment valid rc
+
+    work="$(mktemp -d)" || return 1
+    : > "$work/suffix"
+    : > "$work/full"
+    : > "$work/keyword"
+    : > "$work/regex"
+    : > "$work/valid_regex"
+    : > "$work/cidrs"
+
+    stats="$(awk \
+        -v f_suffix="$work/suffix" \
+        -v f_full="$work/full" \
+        -v f_kw="$work/keyword" \
+        -v f_re="$work/regex" \
+        -v f_cidr="$work/cidrs" '
+        function valid_v4(addr,    o, i) {
+            if (split(addr, o, ".") != 4) return 0
+            for (i = 1; i <= 4; i++) {
+                if (o[i] !~ /^(0|[1-9][0-9]*)$/ || length(o[i]) > 3 || o[i] + 0 > 255) return 0
+            }
+            return 1
+        }
+        function valid_hextets(part,    h, n, i) {
+            if (part == "") return 0
+            n = split(part, h, ":")
+            for (i = 1; i <= n; i++) {
+                if (h[i] !~ /^[0-9a-fA-F]+$/ || length(h[i]) > 4) return -1
+            }
+            return n
+        }
+        function valid_v6(addr,    dc, left, right, tail_v4, last_c, tail, nl, nr, i) {
+            if (index(addr, ":") == 0) return 0
+            if (addr !~ /^[0-9a-fA-F:.]+$/) return 0
+            if (index(addr, ":::") > 0) return 0
+            tail_v4 = 0
+            if (index(addr, ".") > 0) {
+                last_c = 0
+                for (i = length(addr); i >= 1; i--) {
+                    if (substr(addr, i, 1) == ":") { last_c = i; break }
+                }
+                if (last_c == 0) return 0
+                tail = substr(addr, last_c + 1)
+                if (!valid_v4(tail)) return 0
+                tail_v4 = 2
+                if (last_c >= 2 && substr(addr, last_c - 1, 2) == "::") {
+                    addr = substr(addr, 1, last_c)
+                } else {
+                    addr = substr(addr, 1, last_c - 1)
+                }
+            }
+            dc = index(addr, "::")
+            if (dc > 0) {
+                left = substr(addr, 1, dc - 1)
+                right = substr(addr, dc + 2)
+                if (index(right, "::") > 0) return 0
+                if (substr(left, 1, 1) == ":" || substr(left, length(left), 1) == ":") return 0
+                if (substr(right, 1, 1) == ":" || substr(right, length(right), 1) == ":") return 0
+                nl = valid_hextets(left)
+                nr = valid_hextets(right)
+                if (nl < 0 || nr < 0) return 0
+                return (nl + nr + tail_v4 <= 7)
+            }
+            if (substr(addr, 1, 1) == ":" || substr(addr, length(addr), 1) == ":") return 0
+            nl = valid_hextets(addr)
+            if (nl < 0) return 0
+            return (nl + tail_v4 == 8)
+        }
+        function classify_cidr(s,    p, addr, pfx) {
+            p = index(s, "/")
+            if (p > 0) {
+                addr = substr(s, 1, p - 1)
+                pfx = substr(s, p + 1)
+                if (index(pfx, "/") > 0) return ""
+                if (pfx !~ /^(0|[1-9][0-9]*)$/) return ""
+                if (valid_v4(addr) && length(pfx) <= 2 && pfx + 0 <= 32) return s
+                if (valid_v6(addr) && length(pfx) <= 3 && pfx + 0 <= 128) return s
+                return ""
+            }
+            if (valid_v4(s)) return s "/32"
+            if (valid_v6(s)) return s "/128"
+            return ""
+        }
+        function valid_domain(d) {
+            if (length(d) < 1 || length(d) > 253) return 0
+            if (d ~ /^[0-9]+$/) return 0
+            return (d ~ /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/)
+        }
+        {
+            gsub(/\r/, "")
+            sub(/^[ \t]+/, "")
+            if ($0 == "") next
+            if (!first_seen) {
+                first_seen = 1
+                if (substr($0, 1, 1) == "<") {
+                    html = 1
+                    exit
+                }
+            }
+            if (substr($0, 1, 1) == "#" || substr($0, 1, 2) == "//") next
+            sub(/[ \t]+#.*$/, "")
+            sub(/[ \t]+\/\/.*$/, "")
+            sub(/[ \t]+$/, "")
+            if ($0 == "") next
+            non_comment++
+
+            cidr = classify_cidr($0)
+            if (cidr != "") {
+                print cidr >> f_cidr
+                valid++
+                next
+            }
+
+            low = tolower($0)
+            if (substr(low, 1, 5) == "full:") {
+                val = substr(low, 6)
+                if (valid_domain(val)) { print val >> f_full; valid++ }
+                next
+            }
+            if (substr(low, 1, 7) == "domain:") {
+                val = substr(low, 8)
+                sub(/^\./, "", val)
+                if (valid_domain(val)) { print val >> f_suffix; valid++ }
+                next
+            }
+            if (substr(low, 1, 8) == "keyword:") {
+                val = substr(low, 9)
+                if (val != "" && val ~ /^[a-z0-9._-]+$/) { print val >> f_kw; valid++ }
+                next
+            }
+            if (substr(low, 1, 6) == "regex:" || substr(low, 1, 7) == "regexp:") {
+                val = substr($0, index($0, ":") + 1)
+                if (val != "" && length(val) <= 256 && val !~ /[ \t,]/) { print val >> f_re; valid++ }
+                next
+            }
+
+            val = low
+            sub(/^\./, "", val)
+            if (valid_domain(val)) {
+                print val >> f_suffix
+                valid++
+            }
+        }
+        END {
+            if (html) {
+                print "1 0"
+                exit
+            }
+            printf "%d %d\n", non_comment + 0, valid + 0
+        }
+    ' "$plain_file")"
+
+    non_comment="${stats%% *}"
+    valid="${stats#* }"
+    if [ "${non_comment:-0}" -gt 0 ] && [ "${valid:-0}" -eq 0 ]; then
+        rm -rf "$work"
+        return 1
+    fi
+
+    if [ -s "$work/regex" ]; then
+        validate_domain_regex_file "$work/regex" > "$work/valid_regex"
+    fi
+
+    jq -n -c \
+        --rawfile suffix "$work/suffix" \
+        --rawfile full "$work/full" \
+        --rawfile keyword "$work/keyword" \
+        --rawfile regex "$work/valid_regex" \
+        --rawfile cidrs "$work/cidrs" '
+        def lines($s): ($s | split("\n") | map(select(length > 0)) | unique);
+        (lines($suffix)) as $ds
+        | (lines($full)) as $dm
+        | (lines($keyword)) as $dk
+        | (lines($regex)) as $dr
+        | (lines($cidrs)) as $ip
+        | ({}
+           + (if ($ds | length) > 0 then {domain_suffix: $ds} else {} end)
+           + (if ($dm | length) > 0 then {domain: $dm} else {} end)
+           + (if ($dk | length) > 0 then {domain_keyword: $dk} else {} end)
+           + (if ($dr | length) > 0 then {domain_regex: $dr} else {} end)
+          ) as $dom_rule
+        | {
+            version: 3,
+            rules: (
+                (if ($dom_rule | length) > 0 then [$dom_rule] else [] end) +
+                (if ($ip | length) > 0 then [{ip_cidr: $ip}] else [] end)
+            )
+          }' > "$json_out"
+    rc=$?
+    rm -rf "$work"
+    return "$rc"
+}
+
+# Converts a downloaded custom rule-set file (.srs, .json, or plain .lst/.txt)
+# into a normalized sing-box JSON ruleset file at $3.
+custom_ruleset_convert_raw_to_json() {
+    local url="$1"
+    local raw_file="$2"
+    local json_out="$3"
+    local ext magic
+
+    ext="$(custom_ruleset_url_extension "$url")"
+    case "$ext" in
+    srs)
+        decompile_binary_ruleset "$raw_file" "$json_out"
+        return $?
+        ;;
+    json)
+        if jq -e 'type == "object" and (.rules | type == "array")' "$raw_file" > /dev/null 2>&1; then
+            cp "$raw_file" "$json_out"
+            return $?
+        fi
+        log "Custom rule-set from $(redact_url_for_log "$url") is not a valid sing-box JSON ruleset" "warn"
+        return 1
+        ;;
+    *)
+        if jq -e 'type == "object" and (.rules | type == "array")' "$raw_file" > /dev/null 2>&1; then
+            cp "$raw_file" "$json_out"
+            return $?
+        fi
+        magic="$(head -c 3 "$raw_file" 2> /dev/null)"
+        if [ "$magic" = "SRS" ]; then
+            decompile_binary_ruleset "$raw_file" "$json_out"
+            return $?
+        fi
+        custom_ruleset_parse_plain_to_json "$raw_file" "$json_out"
+        return $?
+        ;;
+    esac
+}
+
+# Drops any invalid domain_regex entries from a JSON array of domain rules so a
+# third-party broken regex cannot cause sing-box to reject a live reload.
+custom_ruleset_sanitize_domain_regexes() {
+    local rules_file="$1"
+    local re_raw re_valid filtered
+
+    jq -e 'any(.[]; has("domain_regex"))' "$rules_file" > /dev/null 2>&1 || return 0
+
+    re_raw="$(mktemp)" || return 1
+    re_valid="$(mktemp)" || { rm -f "$re_raw"; return 1; }
+    filtered="$(mktemp)" || { rm -f "$re_raw" "$re_valid"; return 1; }
+
+    jq -r '.[].domain_regex[]? | strings' "$rules_file" | sort -u > "$re_raw"
+    validate_domain_regex_file "$re_raw" > "$re_valid"
+
+    if jq -c --rawfile ok "$re_valid" '
+        ($ok | split("\n") | map(select(length > 0))) as $valid
+        | [ .[] |
+            if has("domain_regex") then
+                (.domain_regex |= map(select(. as $p | ($valid | index($p)) != null)))
+                | if (.domain_regex | length) == 0 then del(.domain_regex) else . end
+            else . end
+            | select(length > 0)
+          ]' "$rules_file" > "$filtered"; then
+        mv -f "$filtered" "$rules_file"
+    else
+        rm -f "$filtered"
+    fi
+    rm -f "$re_raw" "$re_valid"
+}
+
+# Validates that a sing-box source JSON ruleset file ($1) parses cleanly under
+# sing-box (rejecting invalid ip_cidr, malformed port_range, bad regex, etc.)
+# before it can poison $TMP_RULESET_FOLDER and break future `sing-box check`.
+custom_ruleset_validate_source_json() {
+    local json_file="$1"
+
+    if ! command -v sing-box > /dev/null 2>&1; then
+        return 0
+    fi
+    sing_box_oneshot rule-set match -f source "$json_file" "netshift-probe.invalid" > /dev/null 2>&1
+}
+
+# Splits a sing-box JSON ruleset ($1) into:
+#   $2 - compact JSON array of pure domain rules (safe for dns.rules on sing-box 1.14+)
+#   $3 - compact JSON array of subnet/IP route rules (never enters dns.rules; empty if $5=0)
+#   $4 - flat newline-delimited ip_cidr file appended for nftables (skipped if $5=0)
+#   $5 - include_subnets (1 or 0)
+# Pure Oniguruma-free jq: skips inverted rules, non-OR logical rules, and process/package rules,
+# and NEVER emits empty {} rule objects. Validates extracted rules with sing-box before accepting.
+custom_ruleset_extract_split() {
+    local json_in="$1"
+    local dom_out="$2"
+    local sub_out="$3"
+    local cidrs_out="$4"
+    local include_subnets="${5:-1}"
+    local probe_json
+
+    jq -c '
+        def norm_arr:
+            if type == "array" then [.[] | strings | select(length > 0)]
+            elif type == "string" then (if length > 0 then [.] else [] end)
+            else [] end;
+        def flatten_or:
+            .[]? | objects | select((.invert // false) == false) |
+            if .type == "logical" then
+                if (.mode // "") == "or" then (.rules | flatten_or) else empty end
+            else . end;
+        def domain_rule:
+            select(
+                (has("process_name") or has("process_path") or has("process_path_regex") or has("package_name")
+                 or has("network") or has("port") or has("port_range")
+                 or has("source_ip_cidr") or has("source_port") or has("source_port_range")) | not
+            ) |
+            (
+                (if has("domain") then {domain: (.domain | norm_arr)} else {} end) +
+                (if has("domain_suffix") then {domain_suffix: (.domain_suffix | norm_arr)} else {} end) +
+                (if has("domain_keyword") then {domain_keyword: (.domain_keyword | norm_arr)} else {} end) +
+                (if has("domain_regex") then {domain_regex: (.domain_regex | norm_arr)} else {} end)
+            ) | with_entries(select((.value | length) > 0)) | select(length > 0);
+        [(.rules | flatten_or | domain_rule)]
+    ' "$json_in" > "$dom_out" || return 1
+
+    custom_ruleset_sanitize_domain_regexes "$dom_out"
+
+    if [ "$include_subnets" -eq 1 ]; then
+        jq -c '
+            def norm_arr:
+                if type == "array" then [.[] | strings | select(length > 0)]
+                elif type == "string" then (if length > 0 then [.] else [] end)
+                else [] end;
+            def norm_num_arr:
+                if type == "array" then [.[] | numbers]
+                elif type == "number" then [.]
+                else [] end;
+            def flatten_or:
+                .[]? | objects | select((.invert // false) == false) |
+                if .type == "logical" then
+                    if (.mode // "") == "or" then (.rules | flatten_or) else empty end
+                else . end;
+            def subnet_rule:
+                select(has("ip_cidr")) |
+                select((has("process_name") or has("process_path") or has("process_path_regex") or has("package_name")
+                        or has("source_ip_cidr") or has("source_port") or has("source_port_range")) | not) |
+                (.ip_cidr | norm_arr) as $cidrs |
+                select(($cidrs | length) > 0) |
+                ({ip_cidr: $cidrs}
+                 + (if has("network") then {network: (.network | norm_arr)} else {} end)
+                 + (if has("port") then {port: (.port | norm_num_arr)} else {} end)
+                 + (if has("port_range") then {port_range: (.port_range | norm_arr)} else {} end))
+                | with_entries(select((.value | length) > 0));
+            [(.rules | flatten_or | subnet_rule)]
+        ' "$json_in" > "$sub_out" || return 1
+    else
+        printf '[]\n' > "$sub_out"
+    fi
+
+    if command -v sing-box > /dev/null 2>&1; then
+        probe_json="$(mktemp)" || return 1
+        if ! jq -s -c '{version: 3, rules: (.[0] + .[1])}' "$dom_out" "$sub_out" > "$probe_json" 2> /dev/null ||
+            ! custom_ruleset_validate_source_json "$probe_json"; then
+            rm -f "$probe_json"
+            return 1
+        fi
+        rm -f "$probe_json"
+    fi
+
+    if [ "$include_subnets" -eq 1 ]; then
+        jq -r '.[].ip_cidr[]?' "$sub_out" >> "$cidrs_out"
+    fi
+}
+
+# Merges newline-delimited JSON rule arrays ($1) into a valid sing-box v3 source
+# ruleset and atomically moves it onto $2 (triggers sing-box fsnotify reload).
+custom_ruleset_write_merged_json() {
+    local chunks_jsonl="$1"
+    local target_filepath="$2"
+    local target_dir tmpfile
+
+    target_dir="${target_filepath%/*}"
+    mkdir -p "$target_dir" || return 1
+    tmpfile="${target_filepath}.tmp.$$"
+
+    if [ -s "$chunks_jsonl" ]; then
+        if ! jq -s -c '{version: 3, rules: [.[][]]}' "$chunks_jsonl" > "$tmpfile" 2> /dev/null; then
+            rm -f "$tmpfile"
+            return 1
+        fi
+    else
+        printf '{"version":3,"rules":[]}\n' > "$tmpfile"
+    fi
+
+    if [ ! -s "$tmpfile" ] || ! custom_ruleset_validate_source_json "$tmpfile"; then
+        rm -f "$tmpfile"
+        return 1
+    fi
+
+    mv -f "$tmpfile" "$target_filepath"
 }

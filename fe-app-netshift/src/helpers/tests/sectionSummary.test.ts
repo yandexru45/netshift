@@ -51,6 +51,40 @@ describe('buildSectionSummaryChips', () => {
     expect(chips.map((c) => c.label)).toEqual(['Proxy · URL']);
   });
 
+  it('shows Custom rule-sets chip only when custom_rulesets_enabled is 1 and URLs are present', () => {
+    const enabled = buildSectionSummaryChips({
+      connection_type: 'proxy',
+      proxy_config_type: 'url',
+      custom_rulesets_enabled: '1',
+      custom_rulesets: [
+        'https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/ru-bundle.srs',
+        'https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/sing-box/telegram.srs',
+      ],
+    });
+    expect(enabled.map((c) => c.label)).toEqual([
+      'Proxy · URL',
+      'Custom rule-sets: 2',
+    ]);
+
+    const disabled = buildSectionSummaryChips({
+      connection_type: 'proxy',
+      proxy_config_type: 'url',
+      custom_rulesets_enabled: '0',
+      custom_rulesets: [
+        'https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/ru-bundle.srs',
+      ],
+    });
+    expect(disabled.map((c) => c.label)).toEqual(['Proxy · URL']);
+
+    const enabledEmpty = buildSectionSummaryChips({
+      connection_type: 'proxy',
+      proxy_config_type: 'url',
+      custom_rulesets_enabled: '1',
+      custom_rulesets: [],
+    });
+    expect(enabledEmpty.map((c) => c.label)).toEqual(['Proxy · URL']);
+  });
+
   it('builds chips for VPN, Exclusion, Block, and DNS sections', () => {
     const vpnChips = buildSectionSummaryChips({
       connection_type: 'vpn',

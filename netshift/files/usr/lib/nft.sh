@@ -106,98 +106,172 @@ nft_add_set_elements() {
     nft add element inet "$table" "$set" "{ $elements }"
 }
 
+# Load chunked element lines ("e1,e2,...") from stdin into an inet nft set via `nft -f -`
+# (stdin avoids Linux argv E2BIG on large lists while chunking bounds kernel netlink RAM).
+_nft_load_chunks_stdin() {
+    local table="$1"
+    local set="$2"
+    local chunk rc=0
+
+    while IFS= read -r chunk; do
+        [ -n "$chunk" ] || continue
+        log "Adding elements chunk to nft set $set" "debug"
+        if ! printf 'add element inet %s %s { %s }\n' "$table" "$set" "$chunk" | nft -f -; then
+            rc=1
+        fi
+    done
+
+    return "$rc"
+}
+
 nft_add_set_elements_from_file_chunked() {
     local filepath="$1"
     local nft_table_name="$2"
     local nft_set_name="$3"
     local chunk_size="${4:-5000}"
 
-    local array count
-    count=0
-    while IFS= read -r line; do
-        line=$(echo "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    [ -s "$filepath" ] || return 0
+    case "$chunk_size" in
+    '' | *[!0-9]* | 0) chunk_size=5000 ;;
+    esac
 
-        [ -z "$line" ] && continue
-
-        if ! is_ipv4 "$line" && ! is_ipv4_cidr "$line"; then
-            log "'$line' is not IPv4 or IPv4 CIDR" "debug"
-            continue
-        fi
-
-        if [ -z "$array" ]; then
-            array="$line"
-        else
-            array="$array,$line"
-        fi
-
-        count=$((count + 1))
-
-        if [ "$count" = "$chunk_size" ]; then
-            log "Adding $count elements to nft set $nft_set_name" "debug"
-            nft_add_set_elements "$nft_table_name" "$nft_set_name" "$array"
-            array=""
-            count=0
-        fi
-    done < "$filepath"
-
-    if [ -n "$array" ]; then
-        log "Adding $count elements to nft set $nft_set_name" "debug"
-        nft_add_set_elements "$nft_table_name" "$nft_set_name" "$array"
-    fi
+    awk -v chunk="$chunk_size" '
+        function valid_v4(addr,    o, i) {
+            if (split(addr, o, ".") != 4) return 0
+            for (i = 1; i <= 4; i++) {
+                if (o[i] !~ /^(0|[1-9][0-9]*)$/ || length(o[i]) > 3 || o[i] + 0 > 255) return 0
+            }
+            return 1
+        }
+        function valid_v4_entry(s,    p, addr, pfx) {
+            if (s == "" || substr(s, 1, 1) == "#") return 0
+            p = index(s, "/")
+            if (p > 0) {
+                addr = substr(s, 1, p - 1)
+                pfx = substr(s, p + 1)
+                if (index(pfx, "/") > 0) return 0
+                if (pfx !~ /^(0|[1-9][0-9]*)$/ || length(pfx) > 2 || pfx + 0 > 32) return 0
+                return valid_v4(addr)
+            }
+            return valid_v4(s)
+        }
+        {
+            gsub(/\r/, "")
+            sub(/^[ \t]+/, "")
+            sub(/[ \t]+$/, "")
+            if (!valid_v4_entry($0)) next
+            if (count == 0) printf "%s", $0
+            else printf ",%s", $0
+            count++
+            if (count >= chunk) {
+                printf "\n"
+                count = 0
+            }
+        }
+        END {
+            if (count > 0) printf "\n"
+        }
+    ' "$filepath" | _nft_load_chunks_stdin "$nft_table_name" "$nft_set_name"
 }
 
 # IPv6 counterpart of nft_add_set_elements_from_file_chunked. Adds only the
-# IPv6 / IPv6-CIDR lines from the file into an ipv6_addr set. A line is treated
-# as IPv6 when it contains a ':' (after trimming); anything else (IPv4, blank,
-# comment) is skipped. Fail-open: a malformed line is simply not added, so the
-# corresponding traffic goes direct rather than blackholing.
+# IPv6 / IPv6-CIDR lines from the file into an ipv6_addr set. Single-pass awk
+# validates IPv6 syntax strictly and streams chunks via `nft -f -`.
+# Fail-open: a malformed line is simply not added, so the corresponding traffic
+# goes direct rather than blackholing.
 nft_add_set_elements_from_file_chunked_v6() {
     local filepath="$1"
     local nft_table_name="$2"
     local nft_set_name="$3"
     local chunk_size="${4:-5000}"
 
-    local array count
-    count=0
-    while IFS= read -r line; do
-        line=$(printf '%s\n' "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    [ -s "$filepath" ] || return 0
+    case "$chunk_size" in
+    '' | *[!0-9]* | 0) chunk_size=5000 ;;
+    esac
 
-        case "$line" in
-        "" | "#"*) continue ;;
-        esac
-
-        if ! is_ip_or_ip_prefix "$line"; then
-            log "'$line' is not IPv6 or IPv6 CIDR" "debug"
-            continue
-        fi
-        case "$line" in
-        *:*) ;;
-        *)
-            log "'$line' is not IPv6 or IPv6 CIDR" "debug"
-            continue
-            ;;
-        esac
-
-        if [ -z "$array" ]; then
-            array="$line"
-        else
-            array="$array,$line"
-        fi
-
-        count=$((count + 1))
-
-        if [ "$count" = "$chunk_size" ]; then
-            log "Adding $count elements to nft set $nft_set_name" "debug"
-            nft_add_set_elements "$nft_table_name" "$nft_set_name" "$array"
-            array=""
-            count=0
-        fi
-    done < "$filepath"
-
-    if [ -n "$array" ]; then
-        log "Adding $count elements to nft set $nft_set_name" "debug"
-        nft_add_set_elements "$nft_table_name" "$nft_set_name" "$array"
-    fi
+    awk -v chunk="$chunk_size" '
+        function valid_v4(addr,    o, i) {
+            if (split(addr, o, ".") != 4) return 0
+            for (i = 1; i <= 4; i++) {
+                if (o[i] !~ /^(0|[1-9][0-9]*)$/ || length(o[i]) > 3 || o[i] + 0 > 255) return 0
+            }
+            return 1
+        }
+        function valid_hextets(part,    h, n, i) {
+            if (part == "") return 0
+            n = split(part, h, ":")
+            for (i = 1; i <= n; i++) {
+                if (h[i] !~ /^[0-9a-fA-F]+$/ || length(h[i]) > 4) return -1
+            }
+            return n
+        }
+        function valid_v6(addr,    dc, left, right, tail_v4, last_c, tail, nl, nr, i) {
+            if (index(addr, ":") == 0) return 0
+            if (addr !~ /^[0-9a-fA-F:.]+$/) return 0
+            if (index(addr, ":::") > 0) return 0
+            tail_v4 = 0
+            if (index(addr, ".") > 0) {
+                last_c = 0
+                for (i = length(addr); i >= 1; i--) {
+                    if (substr(addr, i, 1) == ":") { last_c = i; break }
+                }
+                if (last_c == 0) return 0
+                tail = substr(addr, last_c + 1)
+                if (!valid_v4(tail)) return 0
+                tail_v4 = 2
+                if (last_c >= 2 && substr(addr, last_c - 1, 2) == "::") {
+                    addr = substr(addr, 1, last_c)
+                } else {
+                    addr = substr(addr, 1, last_c - 1)
+                }
+            }
+            dc = index(addr, "::")
+            if (dc > 0) {
+                left = substr(addr, 1, dc - 1)
+                right = substr(addr, dc + 2)
+                if (index(right, "::") > 0) return 0
+                if (substr(left, 1, 1) == ":" || substr(left, length(left), 1) == ":") return 0
+                if (substr(right, 1, 1) == ":" || substr(right, length(right), 1) == ":") return 0
+                nl = valid_hextets(left)
+                nr = valid_hextets(right)
+                if (nl < 0 || nr < 0) return 0
+                return (nl + nr + tail_v4 <= 7)
+            }
+            if (substr(addr, 1, 1) == ":" || substr(addr, length(addr), 1) == ":") return 0
+            nl = valid_hextets(addr)
+            if (nl < 0) return 0
+            return (nl + tail_v4 == 8)
+        }
+        function valid_v6_entry(s,    p, addr, pfx) {
+            if (s == "" || substr(s, 1, 1) == "#") return 0
+            p = index(s, "/")
+            if (p > 0) {
+                addr = substr(s, 1, p - 1)
+                pfx = substr(s, p + 1)
+                if (index(pfx, "/") > 0) return 0
+                if (pfx !~ /^(0|[1-9][0-9]*)$/ || length(pfx) > 3 || pfx + 0 > 128) return 0
+                return valid_v6(addr)
+            }
+            return valid_v6(s)
+        }
+        {
+            gsub(/\r/, "")
+            sub(/^[ \t]+/, "")
+            sub(/[ \t]+$/, "")
+            if (!valid_v6_entry($0)) next
+            if (count == 0) printf "%s", $0
+            else printf ",%s", $0
+            count++
+            if (count >= chunk) {
+                printf "\n"
+                count = 0
+            }
+        }
+        END {
+            if (count > 0) printf "\n"
+        }
+    ' "$filepath" | _nft_load_chunks_stdin "$nft_table_name" "$nft_set_name"
 }
 
 # task-034 / router-originated OUTPUT marking fix: emit the destination-selective marking rules for ONE

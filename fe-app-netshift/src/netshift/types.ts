@@ -280,6 +280,8 @@ export namespace NetShift {
     yacd_ui_url?: string;
     yacd_ui_storage?: 'flash' | 'tmp';
     yacd_secret_key?: string;
+    custom_rulesets_enabled?: '0' | '1';
+    custom_rulesets?: string[];
   };
 
   export interface MethodSuccessResponse<T> {

@@ -2276,7 +2276,8 @@ var IP_CHECK_DOMAIN = "ip.podkop.fyi";
 var REGIONAL_OPTIONS = [
   "russia_inside",
   "russia_outside",
-  "ukraine_inside"
+  "ukraine_inside",
+  "legiz_ru_bundle"
 ];
 var ALLOWED_WITH_RUSSIA_INSIDE = [
   "russia_inside",
@@ -2292,7 +2293,28 @@ var ALLOWED_WITH_RUSSIA_INSIDE = [
   "hodca",
   "roblox",
   "digitalocean",
-  "cloudfront"
+  "cloudfront",
+  "legiz_rknasnblock",
+  "legiz_no_russia_hosts",
+  "legiz_discord_voice"
+];
+var ALLOWED_WITH_LEGIZ_RU_BUNDLE = [
+  "legiz_ru_bundle",
+  "meta",
+  "twitter",
+  "discord",
+  "telegram",
+  "cloudflare",
+  "google_ai",
+  "google_play",
+  "hetzner",
+  "ovh",
+  "hodca",
+  "roblox",
+  "digitalocean",
+  "cloudfront",
+  "legiz_rknasnblock",
+  "legiz_discord_voice"
 ];
 var DOMAIN_LIST_OPTIONS = {
   russia_inside: "Russia inside",
@@ -2318,7 +2340,11 @@ var DOMAIN_LIST_OPTIONS = {
   hetzner: "Hetzner ASN",
   ovh: "OVH ASN",
   digitalocean: "Digital Ocean ASN",
-  cloudfront: "CloudFront ASN"
+  cloudfront: "CloudFront ASN",
+  legiz_ru_bundle: "Legiz RU Bundle",
+  legiz_rknasnblock: "Legiz RKN ASN Block",
+  legiz_no_russia_hosts: "Legiz No Russia Hosts",
+  legiz_discord_voice: "Legiz Discord Voice"
 };
 var UPDATE_INTERVAL_OPTIONS = {
   "1h": "Every hour",
@@ -11945,6 +11971,15 @@ function buildSectionSummaryChips(section) {
       tone: "neutral"
     });
   }
+  if (asString(section.custom_rulesets_enabled) === "1") {
+    const customRulesetsCount = asStringList(section.custom_rulesets).length;
+    if (customRulesetsCount > 0) {
+      chips.push({
+        label: fmt5(_("Custom rule-sets: %s"), customRulesetsCount),
+        tone: "neutral"
+      });
+    }
+  }
   const domainCount = countUserList(
     asString(section.user_domain_list_type),
     section.user_domains,
@@ -12231,10 +12266,77 @@ function formatDomainConflict(conflict) {
   }
 }
 
+// src/helpers/communityLists.ts
+function normalizeList(value) {
+  if (Array.isArray(value)) {
+    return value.filter((item) => typeof item === "string").map((item) => item.trim()).filter(Boolean);
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  return [];
+}
+function reconcileCommunityLists(rawValues, previousValues = []) {
+  const values = normalizeList(rawValues);
+  const prevValues = normalizeList(previousValues);
+  let newValues = [...values];
+  let keptRegion = null;
+  let removedRegions = [];
+  let restrictedBundle = null;
+  let removedServices = [];
+  const selectedRegionalOptions = newValues.filter(
+    (v) => REGIONAL_OPTIONS.includes(v)
+  );
+  if (selectedRegionalOptions.length > 1) {
+    const addedRegional = selectedRegionalOptions.filter(
+      (opt) => !prevValues.includes(opt)
+    );
+    keptRegion = addedRegional.length > 0 ? addedRegional[addedRegional.length - 1] : selectedRegionalOptions[selectedRegionalOptions.length - 1];
+    removedRegions = selectedRegionalOptions.filter(
+      (opt) => opt !== keptRegion
+    );
+    newValues = newValues.filter(
+      (v) => v === keptRegion || !REGIONAL_OPTIONS.includes(v)
+    );
+  }
+  if (newValues.includes("russia_inside")) {
+    removedServices = newValues.filter(
+      (v) => !ALLOWED_WITH_RUSSIA_INSIDE.includes(v)
+    );
+    if (removedServices.length > 0) {
+      restrictedBundle = "russia_inside";
+      newValues = newValues.filter(
+        (v) => ALLOWED_WITH_RUSSIA_INSIDE.includes(v)
+      );
+    }
+  } else if (newValues.includes("legiz_ru_bundle")) {
+    removedServices = newValues.filter(
+      (v) => !ALLOWED_WITH_LEGIZ_RU_BUNDLE.includes(v)
+    );
+    if (removedServices.length > 0) {
+      restrictedBundle = "legiz_ru_bundle";
+      newValues = newValues.filter(
+        (v) => ALLOWED_WITH_LEGIZ_RU_BUNDLE.includes(v)
+      );
+    }
+  }
+  const changed = removedRegions.length > 0 || removedServices.length > 0;
+  return {
+    values: newValues,
+    changed,
+    keptRegion,
+    removedRegions,
+    restrictedBundle,
+    removedServices
+  };
+}
+
 // src/main.ts
 if (typeof structuredClone !== "function")
   globalThis.structuredClone = (obj) => JSON.parse(JSON.stringify(obj));
 return baseclass.extend({
+  ALLOWED_WITH_LEGIZ_RU_BUNDLE,
   ALLOWED_WITH_RUSSIA_INSIDE,
   BOOTSTRAP_DNS_SERVER_OPTIONS,
   BUTTON_FEEDBACK_TIMEOUT,
@@ -12369,6 +12471,7 @@ return baseclass.extend({
   preserveScrollForPage,
   prettyBytes,
   recentPinGuardEvents,
+  reconcileCommunityLists,
   saveDashboardViewPrefs,
   setCoreCapabilities,
   setDeviceGroupRoute,

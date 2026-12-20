@@ -12,6 +12,7 @@ export const REGIONAL_OPTIONS = [
   'russia_inside',
   'russia_outside',
   'ukraine_inside',
+  'legiz_ru_bundle',
 ];
 
 export const ALLOWED_WITH_RUSSIA_INSIDE = [
@@ -29,6 +30,32 @@ export const ALLOWED_WITH_RUSSIA_INSIDE = [
   'roblox',
   'digitalocean',
   'cloudfront',
+  'legiz_rknasnblock',
+  'legiz_no_russia_hosts',
+  'legiz_discord_voice',
+];
+
+// Services allowed alongside legiz_ru_bundle: subnet/ASN lists and services
+// excluded from itdoginfo's russia_inside (google_ai, google_play, hodca).
+// legiz_no_russia_hosts is excluded because no-russia-hosts is already bundled
+// inside ru-bundle.srs (along with itdoginfo-inside-russia and antifilter-community).
+export const ALLOWED_WITH_LEGIZ_RU_BUNDLE = [
+  'legiz_ru_bundle',
+  'meta',
+  'twitter',
+  'discord',
+  'telegram',
+  'cloudflare',
+  'google_ai',
+  'google_play',
+  'hetzner',
+  'ovh',
+  'hodca',
+  'roblox',
+  'digitalocean',
+  'cloudfront',
+  'legiz_rknasnblock',
+  'legiz_discord_voice',
 ];
 
 export const DOMAIN_LIST_OPTIONS = {
@@ -56,6 +83,10 @@ export const DOMAIN_LIST_OPTIONS = {
   ovh: 'OVH ASN',
   digitalocean: 'Digital Ocean ASN',
   cloudfront: 'CloudFront ASN',
+  legiz_ru_bundle: 'Legiz RU Bundle',
+  legiz_rknasnblock: 'Legiz RKN ASN Block',
+  legiz_no_russia_hosts: 'Legiz No Russia Hosts',
+  legiz_discord_voice: 'Legiz Discord Voice',
 };
 
 export const UPDATE_INTERVAL_OPTIONS = {

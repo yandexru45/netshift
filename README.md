@@ -146,7 +146,7 @@ sh <(wget -O - https://raw.githubusercontent.com/yandexru45/netshift/refs/heads/
 
 Готовые наборы доменов/подсетей, которые можно добавить в секцию через `community_lists` (в UI - чекбоксами). Списки обновляются автоматически:
 
-`russia_inside` · `russia_outside` · `ukraine_inside` · `geoblock` · `block` · `porn` · `news` · `anime` · `youtube` · `hdrezka` · `tiktok` · `google_ai` · `google_play` · `hodca` · `discord` · `meta` · `twitter` · `cloudflare` · `cloudfront` · `digitalocean` · `hetzner` · `ovh` · `telegram` · `roblox`
+`russia_inside` · `russia_outside` · `ukraine_inside` · `geoblock` · `block` · `porn` · `news` · `anime` · `youtube` · `hdrezka` · `tiktok` · `google_ai` · `google_play` · `hodca` · `discord` · `meta` · `twitter` · `cloudflare` · `cloudfront` · `digitalocean` · `hetzner` · `ovh` · `telegram` · `roblox` · `legiz_ru_bundle` · `legiz_rknasnblock` · `legiz_no_russia_hosts` · `legiz_discord_voice`
 
 ```sh
 uci add_list netshift.my_sub.community_lists='youtube'
@@ -720,7 +720,7 @@ NetShift развивается сообществом: спасибо всем,
 | Участник | Вклад |
 |---|---|
 | [@yandexru45](https://github.com/yandexru45) | автор и мейнтейнер |
-| [@cergo666](https://github.com/cergo666) | DNS (зоны, ECS, перехват DNS клиентов, тест скорости серверов), вкладка «Соединения», устройства и статические аренды DHCP, снимки настроек, `pin_guard`, уведомления о новых версиях, фильтры подписок, режим паники и лечение TLS ClientHello и др. |
+| [@cergo666](https://github.com/cergo666) | DNS (зоны, ECS, перехват DNS клиентов, тест скорости серверов), вкладка «Соединения», устройства и статические аренды DHCP, снимки настроек, `pin_guard`, уведомления о новых версиях, фильтры подписок, режим паники, лечение TLS ClientHello, наборы правил `legiz-ru/sb-rule-sets` и др. |
 | [@kjljxybr](https://github.com/kjljxybr) | `block_leaks` (fail-closed kill switch), обновление подписок из дашборда |
 | [@n0pashkov](https://github.com/n0pashkov) | dnsmasq: восстановление конфигурации только после того, как им владеет NetShift, регрессионные тесты жизненного цикла |
 | [@octopussy](https://github.com/octopussy) | Reality: `support_x25519mlkem768` по подсказке из ссылки |
