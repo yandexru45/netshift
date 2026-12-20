@@ -1789,7 +1789,7 @@ stop_main() {
     rm -f "$TMP_RULESET_FOLDER"/*
 
     log "Flush nft"
-    if nft list table inet "$NFT_TABLE_NAME" > /dev/null 2>&1; then
+    if nft -t list table inet "$NFT_TABLE_NAME" > /dev/null 2>&1; then
         nft delete table inet "$NFT_TABLE_NAME"
     fi
 
@@ -2604,12 +2604,12 @@ populate_netshift_subnets_from_file() {
 
     [ -f "$filepath" ] || return 0
 
-    if nft list set inet "$NFT_TABLE_NAME" "$set_v4" > /dev/null 2>&1; then
+    if nft -t list set inet "$NFT_TABLE_NAME" "$set_v4" > /dev/null 2>&1; then
         nft_add_set_elements_from_file_chunked "$filepath" "$NFT_TABLE_NAME" "$set_v4"
     fi
 
     if netshift_ipv6_enabled &&
-        nft list set inet "$NFT_TABLE_NAME" "$set_v6" > /dev/null 2>&1; then
+        nft -t list set inet "$NFT_TABLE_NAME" "$set_v6" > /dev/null 2>&1; then
         nft_add_set_elements_from_file_chunked_v6 "$filepath" "$NFT_TABLE_NAME" "$set_v6"
     fi
 
@@ -3861,7 +3861,7 @@ warn_daily_subscription_time_collisions() {
 }
 
 ensure_nft_ready_for_list_update() {
-    if nft list table inet "$NFT_TABLE_NAME" > /dev/null 2>&1; then
+    if nft -t list table inet "$NFT_TABLE_NAME" > /dev/null 2>&1; then
         return 0
     fi
 
@@ -3869,7 +3869,7 @@ ensure_nft_ready_for_list_update() {
     route_table_rule_mark
     create_nft_rules
 
-    if ! nft list table inet "$NFT_TABLE_NAME" > /dev/null 2>&1; then
+    if ! nft -t list table inet "$NFT_TABLE_NAME" > /dev/null 2>&1; then
         log "Failed to recreate NFT table '$NFT_TABLE_NAME'" "error"
         return 1
     fi
@@ -8798,7 +8798,7 @@ import_community_service_subnet_list_handler() {
         url=$SUBNETS_DISCORD
         # The dport-restricted rule marks traffic into sing-box: not for bypass.
         [ "${NFT_SUBNET_IS_BYPASS:-0}" -eq 1 ] || is_discord=1
-        if [ "$is_discord" -eq 1 ] && ! nft list set inet "$NFT_TABLE_NAME" "$NFT_DISCORD_SET_NAME" > /dev/null 2>&1; then
+        if [ "$is_discord" -eq 1 ] && ! nft -t list set inet "$NFT_TABLE_NAME" "$NFT_DISCORD_SET_NAME" > /dev/null 2>&1; then
             nft_create_ipv4_set "$NFT_TABLE_NAME" "$NFT_DISCORD_SET_NAME"
         fi
         if [ "$is_discord" -eq 1 ] && ! nft list chain inet "$NFT_TABLE_NAME" mangle 2> /dev/null | \
@@ -9679,7 +9679,7 @@ check_nft() {
     nolog "Checking $NFT_TABLE_NAME rules..."
 
     # Check if table exists
-    if ! nft list table inet "$NFT_TABLE_NAME" > /dev/null 2>&1; then
+    if ! nft -t list table inet "$NFT_TABLE_NAME" > /dev/null 2>&1; then
         nolog "❌ $NFT_TABLE_NAME not found"
         return 1
     fi
@@ -10015,7 +10015,7 @@ check_nft_rules() {
     sleep 1
 
     # Check if NetShiftTable exists
-    if nft list table inet "$NFT_TABLE_NAME" > /dev/null 2>&1; then
+    if nft -t list table inet "$NFT_TABLE_NAME" > /dev/null 2>&1; then
         table_exist=1
 
         # Check mangle chain rules
