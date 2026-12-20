@@ -72,7 +72,7 @@ kill_switch_enabled() {
 
 # Remove the guard table (idempotent, a no-op when it is absent).
 kill_switch_delete() {
-    if nft list table inet "$NFT_GUARD_TABLE_NAME" > /dev/null 2>&1; then
+    if nft -t list table inet "$NFT_GUARD_TABLE_NAME" > /dev/null 2>&1; then
         log "block_leaks: removing $NFT_GUARD_TABLE_NAME" "info"
         nft delete table inet "$NFT_GUARD_TABLE_NAME"
     fi
@@ -123,12 +123,12 @@ kill_switch_mirror_file() {
     *) return 0 ;;
     esac
 
-    if nft list set inet "$NFT_GUARD_TABLE_NAME" "$guard_v4" > /dev/null 2>&1; then
+    if nft -t list set inet "$NFT_GUARD_TABLE_NAME" "$guard_v4" > /dev/null 2>&1; then
         nft_add_set_elements_from_file_chunked "$filepath" "$NFT_GUARD_TABLE_NAME" "$guard_v4"
     fi
 
     if netshift_ipv6_enabled &&
-        nft list set inet "$NFT_GUARD_TABLE_NAME" "$guard_v6" > /dev/null 2>&1; then
+        nft -t list set inet "$NFT_GUARD_TABLE_NAME" "$guard_v6" > /dev/null 2>&1; then
         nft_add_set_elements_from_file_chunked_v6 "$filepath" "$NFT_GUARD_TABLE_NAME" "$guard_v6"
     fi
 

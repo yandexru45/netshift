@@ -19,7 +19,7 @@ nft_create_table() {
 nft_delete_table() {
     local name="$1"
 
-    if nft list table inet "$name" > /dev/null 2>&1; then
+    if nft -t list table inet "$name" > /dev/null 2>&1; then
         nft delete table inet "$name" 2>/dev/null
     fi
 }

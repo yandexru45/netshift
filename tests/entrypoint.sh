@@ -19073,14 +19073,17 @@ test_bypass() {
 
         NFT_LOG="/tmp/netshift-bypass-$$"; : > "$NFT_LOG"
         nft() {
-            case "$1 $2" in
-            "list set") return 0 ;;
+            case "$1 $2 $3" in
+            "-t list set")
+                [ "$6" != "${BP_MISSING_SET:-}" ] || return 1
+                return 0
+                ;;
             esac
             echo "$*" >> "$NFT_LOG"
         }
         nft_add_set_elements_from_file_chunked() { echo "fill4 $3" >> "$NFT_LOG"; }
         nft_add_set_elements_from_file_chunked_v6() { echo "fill6 $3" >> "$NFT_LOG"; }
-        kill_switch_mirror_file() { return 1; }
+        kill_switch_mirror_file() { :; }  # disabled guard is a successful no-op
         V6=0
         netshift_ipv6_enabled() { [ "$V6" = 1 ]; }
 
@@ -19122,6 +19125,8 @@ test_bypass() {
         echo "populate-bypass:$(tr '\n' ',' < "$NFT_LOG")"
         V6=1; : > "$NFT_LOG"; populate_netshift_subnets_from_file "$tmp"
         echo "populate-bypass-v6:$(tr '\n' ',' < "$NFT_LOG")"
+        : > "$NFT_LOG"; BP_MISSING_SET="$NFT_BYPASS_SET_NAME_V6" populate_netshift_subnets_from_file "$tmp"
+        echo "populate-no-v6-set:$(tr '\n' ',' < "$NFT_LOG")"
         : > "$NFT_LOG"; nft_select_subnet_target prox; populate_netshift_subnets_from_file "$tmp"
         echo "populate-union:$(tr '\n' ',' < "$NFT_LOG")"
         V6=0; unset NFT_SUBNET_SET NFT_SUBNET_SET_V6
@@ -19221,6 +19226,7 @@ test_bypass() {
     _bp_check "the choice does not leak into the next section" "target-no-leak:netshift_subnets"
     _bp_check "subnets of a bypass section fill the bypass set" "populate-bypass:fill4 netshift_bypass,"
     _bp_check "IPv6 subnets fill the v6 bypass set too" "populate-bypass-v6:fill4 netshift_bypass,fill6 netshift_bypass_v6,"
+    _bp_check "a missing IPv6 set is skipped while IPv4 still loads" "populate-no-v6-set:fill4 netshift_bypass,"
     _bp_check "other sections still fill the union set" "populate-union:fill4 netshift_subnets,fill6 netshift_subnets_v6,"
     _bp_check "without any selection the union set is the default" "populate-default-unselected:fill4 netshift_subnets,"
     _bp_check "a section asks for bypass" "requested-section:yes"
